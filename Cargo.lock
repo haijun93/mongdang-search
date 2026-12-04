@@ -237,6 +237,7 @@ dependencies = [
  "flate2",
  "kfind-core",
  "quick-xml",
+ "windows-sys 0.59.0",
  "zip",
 ]
 
