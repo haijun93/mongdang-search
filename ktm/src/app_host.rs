@@ -1,4 +1,6 @@
 //! 앱 안 통합 검색 전용 JSONL 호스트(`ktm --search-host`). 창·설정·색인 쓰기·상주 설치를 하지 않는다.
+//! 원본 HWP_AutoDocFit 앱이 자기 화면의 통합 검색을 위해 띄우는 **연동 모드** 경로다(MONGSPLIT1 C): 요청에 파이프·
+//! 문단 표가 없으면 원본 것([`crate::link::Mode::Linked`])을 쓴다. 몽땅검색 독립 실행은 이 경로를 쓰지 않는다.
 //! 앱이 표준 입력으로 명령을 한 줄씩 보내고, 표준 입력이 닫히면 끝난다.
 use crate::backend::{self, Answer, Backend, Result, Row, unified::{self, Cursor, Session, SessionState}};
 use crate::notice::{self, Facts, NameCoverage};
@@ -31,7 +33,7 @@ pub struct Start {
 fn default_mode() -> String { "all".into() }
 fn default_sort() -> String { "relevance".into() }
 fn default_limit() -> usize { 80 }
-fn default_pipe() -> String { backend::PIPE_NAME.into() }
+fn default_pipe() -> String { crate::link::Mode::Linked.pipe().into() }
 
 impl Start {
     pub fn validate(&self) -> Result<()> {
@@ -172,8 +174,8 @@ pub fn collect(request: &Start, cancel: &Arc<AtomicBool>, mut publish: impl FnMu
         } else {
             let Some(text) = content.text.as_deref() else { return Ok(answer) };
             if backend.is_none() {
-                let root = request.index_root.clone().map(Ok).unwrap_or_else(crate::paths::default_index)?;
-                let paragraphs = request.paragraphs.clone().or_else(crate::paragraphs::default_path);
+                let root = request.index_root.clone().map(Ok).unwrap_or_else(|| crate::paths::default_index(crate::link::Mode::Linked))?;
+                let paragraphs = request.paragraphs.clone().or_else(|| crate::link::Mode::Linked.paragraphs());
                 backend = Some(Backend::open_readonly(&root)?
                     .with_paragraphs(paragraphs)
                     .with_related_queries(request.related_queries));

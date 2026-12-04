@@ -7,8 +7,6 @@ description = "드라이브 전체 파일명 색인·질의(MFT·USN, 디렉터�
 license-file = "LICENSE"
 publish = false
 
-# 저장소 다른 크레이트의 작업 공간에 묶이지 않게 독립 작업 공간으로 둔다.
-[workspace]
 
 [lib]
 name = "kfind_names"
@@ -42,13 +40,3 @@ windows-sys = { version = "0.59", features = [
 tempfile = "3"
 # SEARCHQ3 공용 사례표(tests/fixtures/query_expand_cases.json) 읽기.
 serde_json = "1"
-
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-panic = "unwind"
-debug = 1
-
-[profile.test]
-opt-level = 2

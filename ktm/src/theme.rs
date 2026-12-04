@@ -1,4 +1,4 @@
-//! 퀵몽땅검색 최종 테마 결정(QMSDARK1). 순수 규칙과 앱 설정 읽기만 두고, 칠하는 일은 창이 한다.
+//! 몽땅검색 최종 테마 결정(QMSDARK1). 순수 규칙과 앱 설정 읽기만 두고, 칠하는 일은 창이 한다.
 //!
 //! 우선순위: 퀵검색 설정 창의 '테마'(`ui_theme` 밝게·어둡게) → 앱 본체 '화면 테마'(`theme_mode`)
 //! → Windows 앱 모드. 고대비가 켜져 있으면 `ui_theme::resolve`가 선호와 상관없이 시스템 색을 쓴다.
@@ -13,11 +13,12 @@ pub fn decide(quick: &str, app: Option<&str>) -> ThemePref {
     }
 }
 
-/// 앱 본체 설정 파일(앱·설정 창·Dock과 같은 위치). 읽기만 한다.
+/// 연동한 원본 앱 본체 설정 파일(원본 앱·설정 창·Dock과 같은 위치). 읽기만 한다. 독립 모드는 쓰지 않는다
+/// ([`crate::link::Mode::app_settings`]).
 pub fn default_app_settings() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
-        .map(|base| PathBuf::from(base).join("HwpAutoDocFit").join("settings.json"))
+        .map(|base| PathBuf::from(base).join(crate::ids::linked::DATA_DIR).join("settings.json"))
 }
 
 /// 앱 설정의 `theme_mode`. 파일이 없거나 읽지 못하면 None(Windows 앱 모드를 따른다).

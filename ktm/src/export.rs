@@ -1,4 +1,4 @@
-//! 퀵몽땅검색 결과 CSV/TSV 내보내기 모듈 (QMS-EXPORT).
+//! 몽땅검색 결과 CSV/TSV 내보내기 모듈 (QMS-EXPORT).
 //!
 //! - UTF-8 BOM (`\u{FEFF}`) 포함으로 Excel에서 한글 깨짐 방지
 //! - CSV: RFC 4180 호환 (쉼표, 쌍따옴표, 줄바꿈 필드 인용 및 `"` -> `""` 2중 이스케이프)
@@ -7,7 +7,7 @@
 //! - 열 구성:
 //!   - 본문 탭: 번호, 파일명, 경로, 형식, 수정일, 일치 문장
 //!   - 파일명 탭: 번호, 파일명, 경로, 형식, 수정일, 크기
-//! - 저장 위치: 사용자 문서 폴더의 '퀵몽땅검색_결과_날짜시각.csv' (또는 `.tsv`)
+//! - 저장 위치: 사용자 문서 폴더의 '몽땅검색_결과_날짜시각.csv' (또는 `.tsv`)
 //! - 외부 네트워크 전송 없음 (순수 로컬 파일 저장)
 
 use crate::backend::Row;
@@ -299,12 +299,13 @@ pub fn documents_dir() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-/// 내보내기 파일명 생성: '퀵몽땅검색_결과_날짜시각.확장자'
-/// (예: `퀵몽땅검색_결과_20261116_064526.csv`)
+/// 내보내기 파일명 생성: '몽땅검색_결과_날짜시각.확장자'([`mongdang_ids::EXPORT_PREFIX`])
+/// (예: `몽땅검색_결과_20261116_064526.csv`)
 pub fn generate_filename(format: ExportFormat, now: SystemTime) -> String {
     let (y, m, d, hh, mm, ss) = system_time_to_kst(now);
     format!(
-        "퀵몽땅검색_결과_{y:04}{m:02}{d:02}_{hh:02}{mm:02}{ss:02}.{}",
+        "{}_{y:04}{m:02}{d:02}_{hh:02}{mm:02}{ss:02}.{}",
+        crate::ids::EXPORT_PREFIX,
         format.extension()
     )
 }
@@ -605,7 +606,7 @@ mod tests {
 
         assert!(saved_path.is_file());
         let filename = saved_path.file_name().unwrap().to_string_lossy();
-        assert!(filename.starts_with("퀵몽땅검색_결과_"));
+        assert!(filename.starts_with("몽땅검색_결과_"));
         assert!(filename.ends_with(".csv"));
 
         let bytes = std::fs::read(&saved_path).unwrap();

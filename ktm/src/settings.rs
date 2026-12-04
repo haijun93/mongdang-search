@@ -89,6 +89,8 @@ pub struct Settings {
     pub related_queries: bool,
     /// SEARCHQ3: 약어를 입력하면 본딧말도 함께 찾는다(기본 켬). 사용자 약어는 `abbreviations.tsv`.
     pub abbreviations: bool,
+    /// MONGSPLIT1: 원본 HWP_AutoDocFit 연동(기본 끔). 켜면 원본의 본문·위계 색인과 문단 표·테마를 읽기만 한다.
+    pub link_docfit: bool,
 }
 
 impl Default for Settings {
@@ -120,6 +122,7 @@ impl Default for Settings {
             allow_system_folders: false,
             related_queries: false,
             abbreviations: true,
+            link_docfit: false,
         }
     }
 }

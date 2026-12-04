@@ -6,9 +6,9 @@ description = "몽땅검색 단축키 네이티브 창"
 license-file = "LICENSE"
 publish = false
 
-[workspace]
 
 [dependencies]
+mongdang-ids = { path = "../crates/ids" }
 kfind-core = { path = "../kfind/core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -21,10 +21,6 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gd
 
 [dev-dependencies]
 kfind-names = { path = "../kfind/names" }
-
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-panic = "unwind"
-strip = true
+# MONGSPLIT1 D: 합성 HWPX 본문·위계 추출 → 색인 → 검색 시험.
+kfind-doctext = { path = "../kfind/doctext" }
+zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2"] }

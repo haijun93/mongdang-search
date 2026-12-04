@@ -1,0 +1,17 @@
+# 줄 끝 정책(MONGSPLIT1): 저장소 안 글 파일은 LF 로 저장하고 작업 폴더에서도 LF 로 둔다.
+# (가져온 원본 소스도 저장소에는 이미 LF 로 들어 있었다. 시험 자료 TSV/JSON 도 LF 를 기대한다.)
+* text=auto eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.tsv text eol=lf
+*.json text eol=lf
+*.py text eol=lf
+*.txt text eol=lf
+Cargo.lock text eol=lf linguist-generated
+# 이진 파일
+*.png binary
+*.ico binary
+*.hwp binary
+*.hwpx binary
+*.zip binary

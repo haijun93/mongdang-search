@@ -21,16 +21,16 @@ pub const AUTOSTART: u32 = 3;
 /// 트레이 아이콘 툴팁: 퀵가상폴더와 같이 이름 옆에 단축키를 함께 표시한다.
 pub fn status_tooltip(hotkey: &str) -> String {
     if hotkey.is_empty() {
-        "퀵몽땅검색".into()
+        crate::APP_NAME.into()
     } else {
-        format!("퀵몽땅검색 — {hotkey}")
+        format!("{} — {hotkey}", crate::APP_NAME)
     }
 }
 
 /// 트레이 메뉴 첫 줄(누를 수 없는 상태 표시): 단축키가 살아 있으면 단축키, 아니면 오류.
 pub fn status_line(hotkey: &str, hotkey_error: &str) -> String {
     if hotkey_error.is_empty() {
-        format!("퀵몽땅검색 켜짐 · {hotkey}")
+        format!("{} 켜짐 · {hotkey}", crate::APP_NAME)
     } else {
         format!("단축키 없음 · {hotkey_error}")
     }
@@ -67,7 +67,7 @@ impl Tray {
                     registered = RegisterHotKey(hwnd, HOTKEY_ID, modifiers, key) != 0;
                     if !registered {
                         error = Some(
-                            "퀵몽땅검색 단축키를 등록하지 못했습니다 (다른 앱과 중복 확인)".into(),
+                            format!("{} 단축키를 등록하지 못했습니다 (다른 앱과 중복 확인)", crate::APP_NAME),
                         );
                     }
                 }
@@ -87,7 +87,7 @@ impl Tray {
                 if registered {
                     UnregisterHotKey(hwnd, HOTKEY_ID);
                 }
-                return Err("퀵몽땅검색 트레이를 만들지 못했습니다".into());
+                return Err(format!("{} 트레이를 만들지 못했습니다", crate::APP_NAME));
             }
         }
         Ok(Self {
@@ -126,7 +126,7 @@ pub fn menu(hwnd: HWND, status: &str, autostart: bool) -> u32 {
             popup,
             MF_STRING,
             SHOW as usize,
-            wide("퀵몽땅검색 열기").as_ptr(),
+            wide(&format!("{} 열기", crate::APP_NAME)).as_ptr(),
         );
         AppendMenuW(
             popup,
@@ -165,13 +165,13 @@ mod tests {
     }
     #[test]
     fn status_line_shows_hotkey_or_error() {
-        assert_eq!(status_line("Ctrl+Alt+Space", ""), "퀵몽땅검색 켜짐 · Ctrl+Alt+Space");
+        assert_eq!(status_line("Ctrl+Alt+Space", ""), "몽땅검색 켜짐 · Ctrl+Alt+Space");
         assert!(status_line("Ctrl+Alt+Space", "중복").starts_with("단축키 없음"));
     }
     #[test]
     fn status_tooltip_shows_hotkey() {
-        assert_eq!(status_tooltip("Ctrl+Alt+Space"), "퀵몽땅검색 — Ctrl+Alt+Space");
-        assert_eq!(status_tooltip(""), "퀵몽땅검색");
+        assert_eq!(status_tooltip("Ctrl+Alt+Space"), "몽땅검색 — Ctrl+Alt+Space");
+        assert_eq!(status_tooltip(""), "몽땅검색");
     }
     #[test]
     #[cfg(windows)]

@@ -11,7 +11,7 @@
 //! |---|---|---|---|
 //! | `Theme{pref,kind,palette}` | 사용자 설정 바뀜(pref') | `Theme::derive(pref', 시스템)` | `Change.pref` → 다른 프로세스에 방송, `Change.look` → 다시 그리기 |
 //! | 같음 | 시스템 테마·고대비·시스템 색 바뀜(테마 메시지) | `Theme::derive(pref, 시스템)` | `Change.look` → 다시 그리기 |
-//! | 같음 | 다른 프로세스 방송(DocFitThemeChanged) | 설정 다시 읽고 위와 같음 | 같음 |
+//! | 같음 | 다른 프로세스 방송(MongdangSearchThemeChanged) | 설정 다시 읽고 위와 같음 | 같음 |
 //! 고대비가 켜져 있으면 선호와 상관없이 `HighContrast`(시스템 색 그대로).
 
 use std::sync::Mutex;
@@ -359,8 +359,9 @@ pub const MSG_SETTINGCHANGE: u32 = 0x001A;
 pub const MSG_SYSCOLORCHANGE: u32 = 0x0015;
 pub const MSG_THEMECHANGED: u32 = 0x031A;
 pub const SPI_SETHIGHCONTRAST_CODE: usize = 0x0043;
-/// RegisterWindowMessageW 이름(kagent가 테마 설정을 바꾸면 방송, kvf 등이 받아 다시 읽는다).
-pub const CHANGED_MESSAGE_NAME: &str = "DocFitThemeChanged";
+/// RegisterWindowMessageW 이름(몽땅검색의 한 창이 테마 설정을 바꾸면 방송, 다른 창이 받아 다시 읽는다).
+/// 몽땅검색 자기 이름(원본 앱의 `DocFitThemeChanged` 와 겹치지 않음, `mongdang_ids::THEME_CHANGED_MESSAGE`).
+pub const CHANGED_MESSAGE_NAME: &str = mongdang_ids::THEME_CHANGED_MESSAGE;
 
 /// 테마를 다시 읽어야 하는 메시지인지. `area`는 WM_SETTINGCHANGE lParam 문자열, `registered`는
 /// `CHANGED_MESSAGE_NAME` 등록 번호(0이면 없음).

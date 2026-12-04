@@ -1,3 +1,4 @@
+//! 연동 모드 전용(MONGSPLIT1 C, [`crate::link`]): 원본 앱이 켜져 있고 사용자가 연동을 켰을 때만 쓴다.
 //! 미리보기 원문(Q-A6): 앱이 이미 가진 SQLite 문단 표(`timeline-content.sqlite`)를 **읽기 전용**으로 열어
 //! 화면에 보일 결과의 문단 글만 가져온다. 엔진(kfind)에 원문을 두지 않는다.
 //! SQLite는 Windows에 들어 있는 `winsqlite3.dll`을 System32에서만 불러 쓴다(exe 크기 0 증가, DLL 바꿔치기 방지).
@@ -134,7 +135,7 @@ pub fn default_path() -> Option<PathBuf> {
     let base = match std::env::var_os("KAGENT_DATA").filter(|s| !s.is_empty()) {
         Some(p) => PathBuf::from(p),
         None => PathBuf::from(std::env::var_os("LOCALAPPDATA").filter(|s| !s.is_empty())?)
-            .join("HwpAutoDocFit")
+            .join(crate::ids::linked::DATA_DIR)
             .join("kagent"),
     };
     Some(base.join("timeline-content.sqlite"))

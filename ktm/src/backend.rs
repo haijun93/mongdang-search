@@ -15,7 +15,8 @@ use std::time::Duration;
 pub mod unified;
 
 pub type Result<T> = std::result::Result<T, String>;
-pub const PIPE_NAME: &str = r"\\.\pipe\HwpAutoDocFit.Index";
+/// 몽땅검색 색인 서비스 파이프(독립 모드 기본값). 원본 연동은 [`crate::link::Mode::pipe`].
+pub const PIPE_NAME: &str = crate::ids::PIPE_NAME;
 /// 검색·이름 질의 기본 제한 시간.
 pub const PIPE_SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
 /// 상태 확인 등 가벼운 호출 제한 시간.
@@ -507,15 +508,20 @@ impl Backend {
     }
 
     pub fn open(root: &Path) -> Result<Self> {
-        Self::open_mode(root, true)
+        Self::open_mode(root, Some(PIPE_NAME))
+    }
+
+    /// 옛 형식 색인이면 `pipe`의 색인 서비스에 다시 만들기를 부탁한다(연동 모드는 원본 파이프).
+    pub fn open_with_pipe(root: &Path, pipe: &str) -> Result<Self> {
+        Self::open_mode(root, Some(pipe))
     }
 
     /// 앱 안 통합 검색은 색인 복구·서비스 쓰기를 요청하지 않는다.
     pub fn open_readonly(root: &Path) -> Result<Self> {
-        Self::open_mode(root, false)
+        Self::open_mode(root, None)
     }
 
-    fn open_mode(root: &Path, request_rebuild: bool) -> Result<Self> {
+    fn open_mode(root: &Path, request_rebuild: Option<&str>) -> Result<Self> {
         // Index::open treats a missing manifest as empty; the UI needs an explicit
         // unavailable state and must never create the user's index directory.
         if !root.join("MANIFEST.kfm").is_file() {
@@ -524,8 +530,8 @@ impl Backend {
         let index = Index::open(root).map_err(|e| match e {
             kfind_core::Error::FormatVersion { .. } | kfind_core::Error::RuleVersion { .. } => {
                 // 업데이트 직후 옛 형식 색인: 서비스에 질의 한 번을 보내 즉시 새로 만들게 한다(응답은 쓰지 않음).
-                if request_rebuild { let _ = pipe_call_with_timeout(
-                    PIPE_NAME,
+                if let Some(pipe) = request_rebuild { let _ = pipe_call_with_timeout(
+                    pipe,
                     &json!({"command":"query","id":1,"text":"색인","top":1}),
                     PIPE_LIGHT_TIMEOUT,
                 ); }

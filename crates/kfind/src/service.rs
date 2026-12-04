@@ -25,12 +25,12 @@ fn index_root() -> Option<PathBuf> {
         .find(|w| w[0] == "--index-root")
         .map(|w| PathBuf::from(&w[1]))
 }
-// --index-root 가 없을 때의 로그 위치: %ProgramData%/HwpAutoDocFit/index 와 같은 형제 폴더.
+// --index-root 가 없을 때의 로그 위치: %ProgramData%/MongdangSearch/index 와 같은 형제 폴더.
 fn fallback_root() -> PathBuf {
     std::env::var_os("ProgramData")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("HwpAutoDocFit")
+        .join(mongdang_ids::DATA_DIR)
         .join("index")
 }
 fn run() -> Result<()> {

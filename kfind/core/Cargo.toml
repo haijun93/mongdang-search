@@ -6,8 +6,6 @@ description = "공용 본문 문장 검색 엔진(문장 비트맵 roaring + 조
 license-file = "../LICENSE"
 publish = false
 
-# 저장소 다른 크레이트의 작업 공간에 묶이지 않게 독립 작업 공간으로 둔다.
-[workspace]
 
 [lib]
 name = "kfind_core"
@@ -27,16 +25,3 @@ serde_json = "1"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
-
-# 견고성 요건 3: 패닉 격리(catch_unwind)가 동작하려면 unwind여야 한다. abort로 바꾸지 말 것.
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-panic = "unwind"
-
-[profile.dev]
-panic = "unwind"
-
-[profile.test]
-opt-level = 2

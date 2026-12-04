@@ -42,7 +42,8 @@ const READY: u32 = WM_APP + 21;
 const WARMED: u32 = WM_APP + 22;
 /// 통합 검색의 빈 중간 화면만 한 번 미룬다. 결과 도착·숨김 때 해제한다.
 const LOADING_PAINT_TIMER: usize = 1;
-pub(crate) const CLASS: &str = "HwpAutoDocFit.MongttangSearch";
+/// 창 클래스(원본 앱과 겹치지 않음, [`ktm::WINDOW_CLASS`]).
+pub(crate) const CLASS: &str = ktm::WINDOW_CLASS;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// (세대, 검색어, 칸, 시작 시각, 취소, 파일명 정렬, 기간 필터, 커스텀 기간, 폴더 필터, 확장자 필터).
@@ -140,8 +141,10 @@ struct Ui {
     brush: HBRUSH,
     /// `--theme` 인자로 고정한 테마. 사용자가 창에서 바꾸면 풀린다.
     forced_theme: Option<String>,
-    /// 앱 본체 설정 파일(`theme_mode`를 읽기만 한다).
+    /// 연동한 원본 앱 설정 파일(`theme_mode`를 읽기만 한다). 독립 모드면 None.
     app_settings: Option<PathBuf>,
+    /// 원본 연동 모드(MONGSPLIT1). 색인 서비스 파이프를 고른다.
+    link: ktm::link::Mode,
     tx: Arc<(Mutex<Pending>, Condvar)>,
     rx: mpsc::Receiver<Reply>,
     status: mpsc::Sender<String>,
@@ -1600,7 +1603,7 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
         let buttons_left = head_button_span(HEAD_BUTTONS[0], r.right, bw).0;
         SelectObject(mem, with(|u| u.title_font));
         let title_left = side_w + scale(h, 12);
-        let title_text = "퀵몽땅검색";
+        let title_text = ktm::APP_NAME;
         text(
             title_text,
             RECT {
@@ -3148,7 +3151,7 @@ fn flush_metrics() {
 unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
     unsafe {
         match msg {
-            // Windows 어두운 모드·고대비·시스템 색 변경, 다른 도구의 DocFitThemeChanged 알림.
+            // Windows 어두운 모드·고대비·시스템 색 변경, 다른 창의 MongdangSearchThemeChanged 알림.
             m if ui_theme::is_theme_message(m, w, l) => {
                 // 틀에 테마를 입히는 중 같은 알림이 되돌아와도 한 번만 처리한다.
                 thread_local!(static APPLYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
@@ -3512,7 +3515,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                             }
                             if current_tab == 3 && idx == 2 {
                                 // 파일명 색인 수동 시작·초기화: 서비스에 names_build 요청(바로 돌아오는 가벼운 호출).
-                                let message = match ktm::backend::pipe_names_build(ktm::backend::PIPE_NAME) {
+                                let message = match ktm::backend::pipe_names_build(with(|u| u.link).pipe()) {
                                     Ok(done) | Err(done) => done,
                                 };
                                 edit(|u| u.status_text = message);
@@ -3523,7 +3526,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                                 let log_dir = std::env::var_os("LOCALAPPDATA")
                                     .map(PathBuf::from)
                                     .unwrap_or_else(std::env::temp_dir)
-                                    .join("HwpAutoDocFit")
+                                    .join(ktm::ids::DATA_DIR)
                                     .join("logs");
                                 let _ = std::fs::create_dir_all(&log_dir);
                                 let _ = ktm::open::open(log_dir.to_string_lossy().as_ref(), false);
@@ -4344,10 +4347,13 @@ pub fn run() -> Result<(), String> {
             .or_else(|| capture_dir.as_ref().map(|d| d.join(".ktm-capture-data")))
             .unwrap_or_else(|| {
                 PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-                    .join("HwpAutoDocFit/ktm")
+                    .join(ktm::ids::DATA_DIR)
+                    .join("ktm")
             });
         std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
         let settings = Settings::load(&data.join("settings.json"))?;
+        // MONGSPLIT1 C: 원본 HWP_AutoDocFit 연동은 선택(기본 독립). 연동이면 원본 색인·문단 표·테마를 읽기만 한다.
+        let link = ktm::link::Mode::resolve(&args, settings.link_docfit);
         let source = std::env::current_exe().map_err(|e| e.to_string())?;
         let destination = arg("--install-path")
             .map(PathBuf::from)
@@ -4365,7 +4371,7 @@ pub fn run() -> Result<(), String> {
         }
         let root = match arg("--index-root") {
             Some(p) => PathBuf::from(p),
-            None => ktm::paths::default_index()?,
+            None => ktm::paths::default_index(link)?,
         };
         // SEARCHQ3: 약어 사전(내장 + 사용자 파일). 읽지 못하면 내장만 쓰고 파일은 건드리지 않는다.
         let user_abbreviations = ktm::abbrev::load(&ktm::abbrev::user_path(&data.join("settings.json")));
@@ -4405,7 +4411,7 @@ pub fn run() -> Result<(), String> {
         let h = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             class.as_ptr(),
-            wide("퀵몽땅검색").as_ptr(),
+            wide(ktm::APP_NAME).as_ptr(),
             WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN,
             0,
             0,
@@ -4471,7 +4477,7 @@ pub fn run() -> Result<(), String> {
             if capture_dir.is_some() || std::env::var_os("KTM_TEST_ROOT").is_some() {
                 Some(data.join("app-settings.json"))
             } else {
-                ktm::theme::default_app_settings()
+                link.app_settings()
             }
         });
 
@@ -4512,6 +4518,7 @@ pub fn run() -> Result<(), String> {
                 brush: null_mut(),
                 forced_theme: arg("--theme"),
                 app_settings,
+                link,
                 tx: pending.clone(),
                 rx,
                 status: status_tx,
@@ -4569,16 +4576,17 @@ pub fn run() -> Result<(), String> {
 
         let worker_pending = pending;
         let handle = h as usize;
-        let pipe_name = arg("--pipe-name").unwrap_or(ktm::backend::PIPE_NAME.into());
+        let pipe_name = arg("--pipe-name").unwrap_or(link.pipe().into());
         let pipe_mode = arg("--backend").as_deref() == Some("pipe");
         let para_path = arg("--content-db")
             .map(PathBuf::from)
-            .or_else(ktm::paragraphs::default_path);
+            .or_else(|| link.paragraphs());
         let related_queries = settings.related_queries;
+        let rebuild_pipe = pipe_name.clone();
 
         std::thread::spawn(move || {
             let open = |root: &PathBuf| {
-                Backend::open(root).map(|b| {
+                Backend::open_with_pipe(root, &rebuild_pipe).map(|b| {
                     let mut b = b.with_paragraphs(para_path.clone()).with_related_queries(related_queries);
                     b.set_expansion(ktm::abbrev::active());
                     b

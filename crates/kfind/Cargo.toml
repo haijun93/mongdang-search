@@ -4,8 +4,8 @@ version = "0.1.0"
 license-file = "LICENSE"
 edition = "2024"
 publish = false
-[workspace]
 [dependencies]
+mongdang-ids = { path = "../ids" }
 kfind-core = { path = "../../kfind/core" }
 kfind-names = { path = "../../kfind/names" }
 serde = { version = "1", features = ["derive"] }
@@ -16,10 +16,3 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 tempfile = "3"
 windows-sys = { version = "0.59", features = ["Win32_System_ProcessStatus", "Win32_Storage_FileSystem"] }
-
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-strip = true
-panic = "unwind"

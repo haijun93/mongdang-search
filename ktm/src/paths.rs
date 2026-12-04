@@ -1,5 +1,6 @@
 //! Resolve only the current process user's published index. No enumeration of
 //! other SID directories and no directory/file creation occurs here.
+use crate::link::Mode;
 use std::path::{Path, PathBuf};
 
 fn valid_sid(sid: &str) -> bool {
@@ -68,9 +69,10 @@ pub fn current_sid() -> Result<String, String> {
     Err("Windows 사용자 토큰이 필요합니다.".into())
 }
 
-fn index_under(base: &Path, sid: &str) -> PathBuf {
+/// `base\<자료 폴더>\index\<SID>`. 자료 폴더는 독립 모드 `MongdangSearch`, 연동 모드 `HwpAutoDocFit`.
+pub fn index_under(base: &Path, sid: &str, mode: Mode) -> PathBuf {
     // Both the service and kfind --user append the authenticated SID to root.
-    base.join("HwpAutoDocFit").join("index").join(sid)
+    base.join(mode.data_dir()).join("index").join(sid)
 }
 
 fn select_index(
@@ -78,21 +80,22 @@ fn select_index(
     local_data: Option<&Path>,
     sid: &str,
     service_ready: bool,
+    mode: Mode,
 ) -> Result<PathBuf, String> {
     if !valid_sid(sid) {
         return Err("사용자 SID 형식이 올바르지 않습니다.".into());
     }
     if service_ready {
         if let Some(base) = program_data {
-            return Ok(index_under(base, sid));
+            return Ok(index_under(base, sid, mode));
         }
     }
     local_data
-        .map(|base| index_under(base, sid))
+        .map(|base| index_under(base, sid, mode))
         .ok_or_else(|| "LOCALAPPDATA 경로를 찾을 수 없습니다.".into())
 }
 
-pub fn default_index() -> Result<PathBuf, String> {
+pub fn default_index(mode: Mode) -> Result<PathBuf, String> {
     let sid = current_sid()?;
     let program = std::env::var_os("ProgramData")
         .filter(|s| !s.is_empty())
@@ -102,34 +105,35 @@ pub fn default_index() -> Result<PathBuf, String> {
         .map(PathBuf::from);
     let service_ready = program
         .as_deref()
-        .is_some_and(|base| index_under(base, &sid).join("MANIFEST.kfm").is_file());
-    select_index(program.as_deref(), local.as_deref(), &sid, service_ready)
+        .is_some_and(|base| index_under(base, &sid, mode).join("MANIFEST.kfm").is_file());
+    select_index(program.as_deref(), local.as_deref(), &sid, service_ready, mode)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    const M: Mode = Mode::Standalone;
     #[test]
     fn own_service_index_wins_only_when_published() {
         let service = Path::new("service-root");
         let local = Path::new("user-root");
         let sid = "S-1-5-21-123-456-789-1001";
         assert_eq!(
-            select_index(Some(service), Some(local), sid, true).unwrap(),
-            index_under(service, sid)
+            select_index(Some(service), Some(local), sid, true, M).unwrap(),
+            index_under(service, sid, M)
         );
         assert_eq!(
-            select_index(Some(service), Some(local), sid, false).unwrap(),
-            index_under(local, sid)
+            select_index(Some(service), Some(local), sid, false, M).unwrap(),
+            index_under(local, sid, M)
         );
         assert_eq!(
-            select_index(None, Some(local), sid, true).unwrap(),
-            index_under(local, sid)
+            select_index(None, Some(local), sid, true, M).unwrap(),
+            index_under(local, sid, M)
         );
-        assert!(select_index(None, None, sid, false).is_err());
+        assert!(select_index(None, None, sid, false, M).is_err());
         assert_eq!(
-            select_index(Some(service), None, sid, true).unwrap(),
-            index_under(service, sid)
+            select_index(Some(service), None, sid, true, M).unwrap(),
+            index_under(service, sid, M)
         );
     }
     #[test]
@@ -143,10 +147,10 @@ mod tests {
             "S-1-5-",
             "S-1-5\0",
         ] {
-            assert!(select_index(None, Some(Path::new("user-root")), sid, false).is_err());
+            assert!(select_index(None, Some(Path::new("user-root")), sid, false, M).is_err());
         }
-        let a = select_index(None, Some(Path::new("user-root")), "S-1-5-21-1001", false).unwrap();
-        let b = select_index(None, Some(Path::new("user-root")), "S-1-5-21-1002", false).unwrap();
+        let a = select_index(None, Some(Path::new("user-root")), "S-1-5-21-1001", false, M).unwrap();
+        let b = select_index(None, Some(Path::new("user-root")), "S-1-5-21-1002", false, M).unwrap();
         assert_ne!(a, b);
     }
     #[test]

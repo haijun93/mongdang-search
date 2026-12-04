@@ -337,7 +337,7 @@ fn open_pairs(h: HWND, items: Vec<(String, String)>) {
         actions::OpenPlan::Refuse(message) => return status(h, message),
         actions::OpenPlan::Confirm(message) => {
             let answer = unsafe {
-                let answer = MessageBoxW(h, wide(&message).as_ptr(), wide("퀵몽땅검색").as_ptr(),
+                let answer = MessageBoxW(h, wide(&message).as_ptr(), wide(ktm::APP_NAME).as_ptr(),
                     MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST);
                 SetFocus(with(|u| u.edit));
                 answer

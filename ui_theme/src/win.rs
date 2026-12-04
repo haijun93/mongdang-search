@@ -102,7 +102,7 @@ fn changed_message() -> u32 {
 }
 
 /// 테마를 다시 읽어야 하는 메시지인지(WM_SETTINGCHANGE ImmersiveColorSet·고대비, WM_SYSCOLORCHANGE,
-/// WM_THEMECHANGED, DocFitThemeChanged).
+/// WM_THEMECHANGED, MongdangSearchThemeChanged).
 pub fn is_theme_message(msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
     let area = if msg == WM_SETTINGCHANGE && lparam != 0 { read_wide(lparam as *const u16, 64) } else { None };
     is_theme_event(msg, wparam, area.as_deref(), changed_message())

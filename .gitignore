@@ -1,0 +1,9 @@
+# Cargo 빌드 결과(작업공간 target, 또는 CARGO_TARGET_DIR 을 따로 준 경우는 저장소 밖)
+/target/
+**/target/
+# 편집기·OS 찌꺼기
+*.swp
+.DS_Store
+Thumbs.db
+# 측정 도구가 만드는 임시 결과(합성 자료라도 저장소에 넣지 않는다)
+/bench-out/

@@ -173,7 +173,8 @@ pub fn set_autostart(destination: &Path, enabled: bool) -> Result<(), String> {
 }
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-pub const RUN_NAME: &str = "HwpAutoDocFit.MongttangSearch";
+/// 자동 실행 값 이름(원본 앱의 값과 겹치지 않음, [`mongdang_ids::RUN_NAME`]).
+pub const RUN_NAME: &str = crate::ids::RUN_NAME;
 
 /// HKCU Run에 등록된 몽땅검색 명령(없으면 None).
 #[cfg(windows)]
@@ -234,7 +235,7 @@ pub fn report(
 ) -> serde_json::Value {
     serde_json::json!({
         "ok": true,
-        "name": "몽땅검색",
+        "name": crate::APP_NAME,
         "version": env!("CARGO_PKG_VERSION"),
         "running": running_pid.is_some(),
         "pid": running_pid,
@@ -454,7 +455,7 @@ mod tests {
     }
     #[test]
     fn autostart_match_is_exact_command() {
-        let exe = Path::new("C:/Users/a/AppData/Local/HwpAutoDocFit/ktm/bin/ktm.exe");
+        let exe = Path::new("C:/Users/a/AppData/Local/MongdangSearch/ktm/bin/ktm.exe");
         let command = startup_command(exe).unwrap();
         assert!(autostart_points_to(Some(&command), exe));
         assert!(autostart_points_to(Some(&command.to_uppercase()), exe));
@@ -480,7 +481,7 @@ mod tests {
         assert!(r["hotkey_error"].is_null());
         std::fs::write(&exe, b"x").unwrap();
         let command = startup_command(&exe).unwrap();
-        let status = serde_json::json!({"pid": 7, "hotkey_error": "퀵몽땅검색 단축키를 등록하지 못했습니다"});
+        let status = serde_json::json!({"pid": 7, "hotkey_error": "몽땅검색 단축키를 등록하지 못했습니다"});
         let r = report(Some(7), &exe, Some(&command), status);
         assert_eq!(
             (
@@ -491,7 +492,7 @@ mod tests {
             (Some(true), Some(true), Some(true))
         );
         assert_eq!(r["pid"], 7);
-        assert_eq!(r["hotkey_error"], "퀵몽땅검색 단축키를 등록하지 못했습니다");
+        assert_eq!(r["hotkey_error"], "몽땅검색 단축키를 등록하지 못했습니다");
         assert_eq!(r["name"], "몽땅검색");
     }
     #[test]

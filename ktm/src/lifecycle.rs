@@ -1,5 +1,5 @@
 //! 수명 명령(`--install`·`--disable`·`--uninstall`·`--quit`·`--status`·`--version`) 실행.
-//! 결과는 표준 출력에 JSON 한 줄(앱 `docfit_app/ktm_client.py`가 읽음). 창·트레이·색인을 열지 않는다.
+//! 결과는 표준 출력에 JSON 한 줄(설치 도구·연동한 원본 앱이 읽음). 창·트레이·색인을 열지 않는다.
 use std::path::Path;
 use std::ptr::null;
 use windows_sys::Win32::{
@@ -18,7 +18,7 @@ fn wide(s: &str) -> Vec<u16> {
 /// 이 사용자 세션에서 떠 있는 몽땅검색 창과 그 프로세스 번호.
 pub fn running() -> Option<(HWND, u32)> {
     unsafe {
-        let h = FindWindowW(wide(super::window::CLASS).as_ptr(), null());
+        let h = FindWindowW(wide(ktm::WINDOW_CLASS).as_ptr(), null());
         if h.is_null() {
             return None;
         }
@@ -112,7 +112,7 @@ pub fn status(data: &Path, destination: &Path) -> serde_json::Value {
 pub fn run(args: &[String], data: &Path, source: &Path, destination: &Path) -> bool {
     let has = |name: &str| args.iter().any(|a| a == name);
     let output = if has("--version") {
-        serde_json::json!({"ok": true, "name": "몽땅검색", "version": env!("CARGO_PKG_VERSION")})
+        serde_json::json!({"ok": true, "name": ktm::APP_NAME, "version": env!("CARGO_PKG_VERSION")})
     } else if has("--status") {
         status(data, destination)
     } else if let Some(actions) =

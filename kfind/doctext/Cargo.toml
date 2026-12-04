@@ -1,0 +1,19 @@
+[package]
+name = "kfind-doctext"
+version = "0.1.0"
+edition = "2024"
+description = "문서 본문·위계 추출(HWPX 최소 구현). 원본 앱 없이 본문 색인을 만들기 위한 몽땅검색 독자 구현(MONGSPLIT1)."
+license-file = "../LICENSE"
+publish = false
+
+[lib]
+name = "kfind_doctext"
+
+# 실행 의존성 라이선스(허용: MIT·Apache-2.0·Unicode-3.0, 자세히는 docs/ARCHITECTURE.md):
+# zip(MIT), quick-xml(MIT), flate2(MIT/Apache-2.0, 압축 풀기 뒤편은 miniz_oxide MIT/Apache-2.0/Zlib —
+# zlib-rs 는 Zlib 단독이라 쓰지 않는다), kfind-core(저장소 안, 문장 나누기·색인 쓰기).
+[dependencies]
+kfind-core = { path = "../core" }
+quick-xml = { version = "=0.38.4", default-features = false }
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2"] }

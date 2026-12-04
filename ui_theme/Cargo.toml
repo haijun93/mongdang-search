@@ -9,6 +9,9 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
+[dependencies]
+mongdang-ids = { path = "../crates/ids" }
+
 # 순수 부분(팔레트·선호 해석·대비 계산·상태 전이)은 의존성 없이 모든 OS에서 시험한다.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

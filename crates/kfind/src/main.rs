@@ -18,7 +18,7 @@ fn run() -> Result<()> {
     let base = std::env::var_os("ProgramData")
         .map(PathBuf::from)
         .ok_or("ProgramData unavailable")?
-        .join("HwpAutoDocFit");
+        .join(mongdang_ids::DATA_DIR);
     let base = args
         .windows(2)
         .find(|w| w[0] == "--data-root")
@@ -42,7 +42,8 @@ fn run() -> Result<()> {
                 let config = std::env::var_os("LOCALAPPDATA")
                     .map(PathBuf::from)
                     .ok_or("LOCALAPPDATA unavailable")?
-                    .join("HwpAutoDocFit/kfind/settings.json");
+                    .join(mongdang_ids::DATA_DIR)
+                    .join("kfind/settings.json");
                 let mode = install::fallback(&config, || {
                     eprintln!("대체 방식 선택 (한 번만 질문): 1 예약 작업, 2 사용자 권한");
                     let mut answer = String::new();
@@ -72,13 +73,14 @@ fn run() -> Result<()> {
                     std::env::var_os("LOCALAPPDATA")
                         .map(PathBuf::from)
                         .ok_or("LOCALAPPDATA unavailable")?
-                        .join("HwpAutoDocFit/index"),
+                        .join(mongdang_ids::DATA_DIR)
+                        .join("index"),
                 ),
             args.windows(2)
                 .find(|w| w[0] == "--pipe-name")
                 .and_then(|w| w[1].to_str())
                 .unwrap_or(kfind::PIPE_NAME),
-            auto_names_allowed(&args, std::env::var_os("DOCFIT_FORBID_REAL_DATA").as_deref()),
+            auto_names_allowed(&args, std::env::var_os(mongdang_ids::FORBID_REAL_DATA_ENV).as_deref()),
         ),
         _ => {
             println!(
@@ -92,7 +94,8 @@ fn user_index() -> Result<PathBuf> {
     Ok(std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .ok_or("LOCALAPPDATA unavailable")?
-        .join("HwpAutoDocFit/index"))
+        .join(mongdang_ids::DATA_DIR)
+        .join("index"))
 }
 /// 시작 때 실제 사용자 폴더를 스스로 훑어도 되는 실행인지. 다음 가운데 하나라도 있으면 훑지 않는다.
 /// - `--no-auto-names`: 명시적으로 끔(시험·진단용)

@@ -1,0 +1,28 @@
+# 몽땅검색(mongdang-search) Cargo 작업공간.
+# 프로필은 작업공간 뿌리에서만 효과가 있다(멤버의 [profile]은 무시된다).
+[workspace]
+resolver = "3"
+members = [
+    "ktm",          # 앱(검색 창·트레이·단축키)
+    "ui_theme",     # 색 표·Windows 테마 감지
+    "kfind/core",   # 본문 문장 색인·질의 엔진
+    "kfind/names",  # 파일명·폴더명 색인(MFT·USN)
+    "kfind/doctext",# 문서 본문·위계 추출(HWPX 최소 구현, MONGSPLIT1)
+    "crates/kfind", # 색인 서비스(파이프·서비스·사용자 모드)
+    "crates/ids",   # 독립 식별자(이름·파이프·설정 폴더 등) 한 곳
+]
+
+# 견고성: 패닉 격리(catch_unwind)가 동작하려면 unwind여야 한다. abort로 바꾸지 말 것.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "unwind"
+strip = true
+
+[profile.dev]
+panic = "unwind"
+
+# 큰 사례표 시험이 디버그 빌드에서 너무 느리지 않게(원본 kfind-core·kfind-names 와 같은 값).
+[profile.test]
+opt-level = 2
