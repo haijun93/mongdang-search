@@ -118,6 +118,7 @@ unsafe fn setup(h: HWND, name: &str) {
             u.modal_tab = 0;
             u.status_text.clear();
             u.hotkey_error.clear();
+            u.hotkey_notice.clear();
             u.within_open = false;
             u.days_open = false;
             u.index_docs = None;

@@ -73,7 +73,7 @@ fn capture(name: &str, quick: &str, app: Option<&str>) -> Shot {
     if let Some(app) = app {
         std::fs::write(&app_path, app).unwrap();
     }
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_ktm"))
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_mongdang"))
         .env_remove("KTM_TEST_ROOT")
         .env("KTM_ERROR_FILE", dir.join("error.txt"))
         .arg("--capture-dir")

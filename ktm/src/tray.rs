@@ -2,8 +2,8 @@ use windows_sys::Win32::{
     Foundation::HWND,
     UI::{
         Input::KeyboardAndMouse::{
-            MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey,
-            VK_F24, VK_SPACE,
+            MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+            UnregisterHotKey, VK_F1, VK_SPACE,
         },
         Shell::{
             NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -40,14 +40,74 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
 }
 
+/// `Ctrl+Alt+M` 꼴 단축키 → (수식 키, 가상 키). 수식 키(Ctrl·Alt·Shift·Win) 하나 이상과 키 하나(A~Z, 0~9,
+/// F1~F24, Space)가 있어야 한다(MONGSPLIT2: 기본값을 원본과 다르게 하면서 고정 두 개에서 넓힘).
 pub fn parse_hotkey(value: &str) -> Result<(u32, u32), String> {
-    match value {
-        "Ctrl+Alt+Space" => Ok((MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32)),
-        "Ctrl+Alt+Shift+F24" => Ok((
-            MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
-            VK_F24 as u32,
+    const BAD: &str = "지원하지 않는 단축키입니다";
+    let parts: Vec<&str> = value.split('+').map(str::trim).collect();
+    let (key, mods) = parts.split_last().ok_or(BAD)?;
+    let mut modifiers = MOD_NOREPEAT;
+    for m in mods {
+        modifiers |= match m.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => MOD_CONTROL,
+            "alt" => MOD_ALT,
+            "shift" => MOD_SHIFT,
+            "win" => MOD_WIN,
+            _ => return Err(BAD.into()),
+        };
+    }
+    if modifiers == MOD_NOREPEAT {
+        return Err(BAD.into());
+    }
+    let k = key.to_ascii_uppercase();
+    let vk = match k.as_bytes() {
+        [c @ (b'A'..=b'Z' | b'0'..=b'9')] => u32::from(*c),
+        _ if k == "SPACE" => VK_SPACE as u32,
+        [b'F', rest @ ..] => match std::str::from_utf8(rest).ok().and_then(|n| n.parse::<u32>().ok()) {
+            Some(n @ 1..=24) => VK_F1 as u32 + n - 1,
+            _ => return Err(BAD.into()),
+        },
+        _ => return Err(BAD.into()),
+    };
+    Ok((modifiers, vk))
+}
+
+/// 단축키 등록 결과.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HotkeyChoice {
+    /// 실제로 등록한 단축키(None 이면 하나도 못 함).
+    pub active: Option<String>,
+    /// 대안을 썼을 때의 쉬운 안내.
+    pub notice: Option<String>,
+    /// 하나도 등록하지 못했을 때의 쉬운 안내와 대안.
+    pub error: Option<String>,
+}
+
+/// 고른 단축키를 먼저, 실패하면(다른 앱이 이미 씀) [`mongdang_ids::HOTKEY_FALLBACKS`] 를 차례로 등록해 본다.
+pub fn choose_hotkey(preferred: &str, mut register: impl FnMut(&str) -> bool) -> HotkeyChoice {
+    if let Err(e) = parse_hotkey(preferred) {
+        return HotkeyChoice { active: None, notice: None, error: Some(format!("{e}: {preferred}. 설정에서 다른 단축키를 고르세요")) };
+    }
+    if register(preferred) {
+        return HotkeyChoice { active: Some(preferred.into()), notice: None, error: None };
+    }
+    for alt in crate::ids::HOTKEY_FALLBACKS.iter().copied().filter(|a| *a != preferred) {
+        if register(alt) {
+            return HotkeyChoice {
+                active: Some(alt.into()),
+                notice: Some(format!(
+                    "{preferred} 은(는) 다른 앱(원본 퀵몽땅검색 등)이 쓰고 있어 {alt} 로 엽니다. 설정에서 바꿀 수 있습니다."
+                )),
+                error: None,
+            };
+        }
+    }
+    HotkeyChoice {
+        active: None,
+        notice: None,
+        error: Some(format!(
+            "{preferred} 과 대안 단축키를 모두 다른 앱이 쓰고 있습니다. 트레이 아이콘으로 열거나 설정에서 다른 단축키를 고르세요."
         )),
-        _ => Err("지원하지 않는 단축키입니다".into()),
     }
 }
 
@@ -55,24 +115,21 @@ pub struct Tray {
     hwnd: HWND,
     registered: bool,
     pub error: Option<String>,
+    /// 실제로 등록한 단축키(대안일 수 있다).
+    pub active: Option<String>,
+    /// 대안 단축키를 썼다는 안내.
+    pub notice: Option<String>,
 }
 
 impl Tray {
     pub fn new(hwnd: HWND, hotkey: &str) -> Result<Self, String> {
-        let mut registered = false;
-        let mut error = None;
+        let choice = choose_hotkey(hotkey, |k| {
+            parse_hotkey(k).is_ok_and(|(modifiers, key)| unsafe { RegisterHotKey(hwnd, HOTKEY_ID, modifiers, key) } != 0)
+        });
+        let registered = choice.active.is_some();
+        let (error, active, notice) = (choice.error, choice.active, choice.notice);
+        let tip_key = active.clone().unwrap_or_default();
         unsafe {
-            match parse_hotkey(hotkey) {
-                Ok((modifiers, key)) => {
-                    registered = RegisterHotKey(hwnd, HOTKEY_ID, modifiers, key) != 0;
-                    if !registered {
-                        error = Some(
-                            format!("{} 단축키를 등록하지 못했습니다 (다른 앱과 중복 확인)", crate::APP_NAME),
-                        );
-                    }
-                }
-                Err(message) => error = Some(message),
-            }
             let mut data: NOTIFYICONDATAW = std::mem::zeroed();
             data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
             data.hWnd = hwnd;
@@ -80,7 +137,7 @@ impl Tray {
             data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
             data.uCallbackMessage = MESSAGE;
             data.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
-            let tip = wide(&status_tooltip(hotkey));
+            let tip = wide(&status_tooltip(&tip_key));
             let copy_len = tip.len().min(data.szTip.len() - 1);
             data.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
             if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
@@ -94,6 +151,8 @@ impl Tray {
             hwnd,
             registered,
             error,
+            active,
+            notice,
         })
     }
 }
@@ -162,6 +221,33 @@ mod tests {
         assert!(parse_hotkey("Ctrl+Alt+Space").is_ok());
         assert!(parse_hotkey("Ctrl+Alt+Shift+F24").is_ok());
         assert!(parse_hotkey("Space").is_err());
+        // MONGSPLIT2: 기본값과 대안이 모두 읽힌다.
+        assert_eq!(parse_hotkey(crate::ids::DEFAULT_HOTKEY), Ok((MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(b'M'))));
+        for k in crate::ids::HOTKEY_FALLBACKS {
+            assert!(parse_hotkey(k).is_ok(), "{k}");
+        }
+        assert_eq!(parse_hotkey("Ctrl+Alt+Shift+F12").unwrap().1, VK_F1 as u32 + 11);
+        for bad in ["M", "Ctrl+", "Ctrl+Alt+F25", "Ctrl+Hyper+M", "Ctrl+Alt+MM", ""] {
+            assert!(parse_hotkey(bad).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn taken_hotkey_falls_back_with_plain_notice() {
+        let taken = |busy: &'static [&'static str]| move |k: &str| !busy.contains(&k);
+        let free = choose_hotkey("Ctrl+Alt+M", taken(&[]));
+        assert_eq!((free.active.as_deref(), free.notice, free.error), (Some("Ctrl+Alt+M"), None, None));
+        // 원본 앱이나 다른 앱이 기본값을 쥐고 있으면 대안으로 열고 알린다.
+        let alt = choose_hotkey("Ctrl+Alt+M", taken(&["Ctrl+Alt+M"]));
+        assert_eq!(alt.active.as_deref(), Some("Ctrl+Alt+Shift+M"));
+        assert!(alt.notice.unwrap().contains("Ctrl+Alt+Shift+M 로 엽니다"));
+        // 사용자가 원본과 같은 단축키를 골랐는데 원본이 쓰고 있어도 막히지 않는다.
+        let same = choose_hotkey("Ctrl+Alt+Space", taken(&["Ctrl+Alt+Space"]));
+        assert_eq!(same.active.as_deref(), Some("Ctrl+Alt+Shift+M"));
+        let none = choose_hotkey("Ctrl+Alt+M", |_| false);
+        assert_eq!(none.active, None);
+        assert!(none.error.unwrap().contains("트레이 아이콘으로 열거나"));
+        let bad = choose_hotkey("Space", |_| true);
+        assert!(bad.active.is_none() && bad.error.is_some());
     }
     #[test]
     fn status_line_shows_hotkey_or_error() {

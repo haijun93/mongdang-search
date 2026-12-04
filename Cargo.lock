@@ -260,12 +260,15 @@ dependencies = [
 name = "ktm"
 version = "0.1.0"
 dependencies = [
+ "kfind",
  "kfind-core",
  "kfind-doctext",
  "kfind-names",
  "mongdang-ids",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
  "ui_theme",
  "windows",
  "windows-sys 0.59.0",

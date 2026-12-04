@@ -4,6 +4,12 @@ version = "0.1.0"
 license-file = "LICENSE"
 edition = "2024"
 publish = false
+# MONGSPLIT2: 실행 파일 이름은 원본(kfind.exe)과 다르게(mongdang-ids::INDEX_EXE).
+autobins = false
+
+[[bin]]
+name = "mongdang-index"
+path = "src/main.rs"
 [dependencies]
 mongdang-ids = { path = "../ids" }
 kfind-core = { path = "../../kfind/core" }

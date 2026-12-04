@@ -26,8 +26,21 @@ pub const EXPORT_PREFIX: &str = "몽땅검색_결과";
 /// 도구가 두 앱을 같은 방식으로 막을 수 있게 한다(식별자가 아니라 시험 규약).
 pub const FORBID_REAL_DATA_ENV: &str = "DOCFIT_FORBID_REAL_DATA";
 
+/// 앱 실행 파일 이름(MONGSPLIT2: 원본 `ktm.exe` 와 다르게).
+pub const APP_EXE: &str = "mongdang.exe";
+/// 색인 서비스 실행 파일 이름(원본 `kfind.exe` 와 다르게).
+pub const INDEX_EXE: &str = "mongdang-index.exe";
+/// 원본 앱의 실행 파일 이름(독립 실행 파일 이름은 이들과 달라야 한다).
+pub const ORIGINAL_EXES: &[&str] = &["ktm.exe", "kfind.exe"];
+/// 기본 전역 단축키(MONGSPLIT2: 원본 `Ctrl+Alt+Space` 와 다르게, M = 몽땅).
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+M";
+/// 단축키 등록이 실패하면(다른 앱이 이미 씀) 차례로 시도하는 대안. 쓰게 된 단축키는 상태 줄·트레이에 알린다.
+pub const HOTKEY_FALLBACKS: &[&str] = &["Ctrl+Alt+Shift+M", "Ctrl+Alt+Space", "Ctrl+Alt+Shift+F12"];
+
 /// 원본 HWP_AutoDocFit 연동 모드에서만 쓰는 이름(읽기·연결만 하고, 만들거나 지우지 않는다).
 pub mod linked {
+    /// 원본 앱의 기본 전역 단축키(같은 PC 에서 둘 다 켜면 먼저 뜬 쪽이 갖는다).
+    pub const HOTKEY: &str = "Ctrl+Alt+Space";
     /// 원본 색인 서비스 파이프(본문·위계 색인을 원본 앱이 채운다).
     pub const PIPE_NAME: &str = r"\\.\pipe\HwpAutoDocFit.Index";
     /// 원본 자료 폴더 이름(`%LOCALAPPDATA%`·`%ProgramData%`·`%APPDATA%` 아래).
@@ -81,6 +94,19 @@ mod tests {
             assert!(clashes_with_original(original).is_some(), "{original}");
         }
         assert!(clashes_with_original(linked::PIPE_NAME).is_some());
+    }
+
+    /// MONGSPLIT2: 실행 파일 이름이 원본(`ktm.exe`·`kfind.exe`)과 달라 작업 관리자·설치 폴더에서 헷갈리지 않는다.
+    /// 기본 단축키도 원본(`Ctrl+Alt+Space`)과 다르다.
+    #[test]
+    fn executables_and_hotkey_are_independent() {
+        for exe in [APP_EXE, INDEX_EXE] {
+            assert!(!ORIGINAL_EXES.iter().any(|o| o.eq_ignore_ascii_case(exe)), "{exe}");
+            assert!(exe.ends_with(".exe") && exe.is_ascii() && !exe.contains([' ', '\\', '/']), "{exe}");
+        }
+        assert_ne!(APP_EXE, INDEX_EXE);
+        assert_ne!(DEFAULT_HOTKEY, linked::HOTKEY);
+        assert!(!HOTKEY_FALLBACKS.contains(&DEFAULT_HOTKEY));
     }
 
     #[test]

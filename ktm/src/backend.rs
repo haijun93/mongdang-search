@@ -431,6 +431,54 @@ pub struct Backend {
     para_path: Option<PathBuf>,
     paragraphs: Option<Paragraphs>,
     para_tried: bool,
+    /// MONGSPLIT2: 문단 표가 없는 독립 모드의 원문(보이는 문서만 원본 파일에서 다시 뽑음).
+    local_docs: LocalDocs,
+}
+
+/// MONGSPLIT2: 독립 모드 원문 발췌. 원본 앱의 문단 표(연동 모드) 대신, 화면에 보이는 문서만 원본 파일에서
+/// `kfind-doctext` 로 다시 뽑는다. 색인에 원문을 따로 저장하지 않으므로 디스크·상주 메모리가 늘지 않는다
+/// (최근 문서 [`LOCAL_DOC_CACHE`]개만 기억). 온라인 전용 파일은 열지 않는다(내려받지 않음).
+#[derive(Default)]
+pub struct LocalDocs {
+    cache: std::collections::VecDeque<(String, u64, i64, Vec<kfind_doctext::Para>)>,
+}
+
+/// 기억하는 문서 수.
+pub const LOCAL_DOC_CACHE: usize = 8;
+
+impl LocalDocs {
+    /// 문단 번호의 원문과 위치 꼬리표(시트 행·슬라이드, 없으면 None). 읽지 못하면 None.
+    pub fn body_and_location(&mut self, path: &str, para: u32) -> Option<(String, Option<String>)> {
+        use std::os::windows::fs::MetadataExt;
+        let p = Path::new(path);
+        kfind_doctext::Format::from_path(p)?;
+        let meta = std::fs::metadata(p).ok()?;
+        if is_cloud_only_attributes(meta.file_attributes()) {
+            return None;
+        }
+        let (size, mtime) = (meta.len(), meta.last_write_time() as i64);
+        let pos = self.cache.iter().position(|(c, s, m, _)| c == path && *s == size && *m == mtime);
+        let entry = match pos {
+            Some(i) => self.cache.remove(i)?,
+            None => {
+                let limits = kfind_doctext::Limits {
+                    max_total_bytes: 64 << 20,
+                    time: std::time::Duration::from_secs(2),
+                    ..kfind_doctext::Limits::default()
+                };
+                let paras = kfind_doctext::extract_path(p, &limits).ok()?;
+                (path.to_owned(), size, mtime, paras)
+            }
+        };
+        let found = entry
+            .3
+            .binary_search_by_key(&para, |x| x.p)
+            .ok()
+            .map(|i| (entry.3[i].t.clone(), entry.3[i].loc.clone()));
+        self.cache.push_front(entry);
+        self.cache.truncate(LOCAL_DOC_CACHE);
+        found
+    }
 }
 
 impl Backend {
@@ -550,6 +598,7 @@ impl Backend {
             para_path: None,
             paragraphs: None,
             para_tried: false,
+            local_docs: LocalDocs::default(),
         })
     }
 
@@ -609,9 +658,9 @@ impl Backend {
         skip_cloud_network: bool,
     ) {
         self.open_paragraphs();
-        let Some(p) = self.paragraphs.as_mut() else {
-            return;
-        };
+        // 연동 모드는 원본 앱의 문단 표, 독립 모드는 원본 파일에서 다시 뽑은 문단(MONGSPLIT2).
+        let mut table = self.paragraphs.as_mut();
+        let local = &mut self.local_docs;
         for row in rows.iter_mut().filter(|r| !r.snippet_tried) {
             row.snippet_tried = true;
             let Some(para) = row.para else { continue };
@@ -621,7 +670,11 @@ impl Backend {
             if skip_cloud_network && path_is_cloud_only(&row.path) {
                 continue;
             }
-            if let Ok(Some((body, loc_label))) = p.body_and_location(&row.path, para) {
+            let found = match table.as_mut() {
+                Some(p) => p.body_and_location(&row.path, para).ok().flatten(),
+                None => local.body_and_location(&row.path, para),
+            };
+            if let Some((body, loc_label)) = found {
                 row.snippet = crate::highlight::excerpt(&body, terms, EXCERPT_BEFORE, EXCERPT_MAX);
                 row.preview = body;
                 if let Some(lbl) = loc_label {

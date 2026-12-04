@@ -18,7 +18,7 @@ struct Host {
 
 impl Host {
     fn spawn() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_ktm"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mongdang"))
             .arg("--search-host")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

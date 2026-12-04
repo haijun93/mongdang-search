@@ -98,7 +98,7 @@ impl Default for Settings {
         Self {
             unified_search: false,
             theme: "dark".into(),
-            hotkey: "Ctrl+Alt+Space".into(),
+            hotkey: crate::ids::DEFAULT_HOTKEY.into(),
             recent_queries: Vec::new(),
             recent_query_times: Vec::new(),
             favorite_queries: Vec::new(),
@@ -299,7 +299,9 @@ mod tests {
         let settings: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings, Settings::default());
         let settings: Settings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
-        assert_eq!(settings.hotkey, "Ctrl+Alt+Space");
+        // MONGSPLIT2: 기본 단축키는 원본(Ctrl+Alt+Space)과 다르다.
+        assert_eq!(settings.hotkey, crate::ids::DEFAULT_HOTKEY);
+        assert_ne!(settings.hotkey, crate::ids::linked::HOTKEY);
         assert_eq!(settings.max_results, 100);
         assert!(settings.include_subfolders);
     }

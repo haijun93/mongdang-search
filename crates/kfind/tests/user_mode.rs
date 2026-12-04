@@ -35,7 +35,7 @@ async fn executable_user_mode_roundtrip() {
     drop(writer);
     let name = format!(r"\\.\pipe\kfind-exe-test-{}", std::process::id());
     let mut process = Process(
-        Command::new(env!("CARGO_BIN_EXE_kfind"))
+        Command::new(env!("CARGO_BIN_EXE_mongdang-index"))
             .arg("--user")
             .arg("--no-auto-names")
             .arg("--index-root")
@@ -106,7 +106,7 @@ async fn executable_user_mode_ingest_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let name = format!(r"\\.\pipe\kfind-exe-ingest-{}", std::process::id());
     let mut process = Process(
-        Command::new(env!("CARGO_BIN_EXE_kfind"))
+        Command::new(env!("CARGO_BIN_EXE_mongdang-index"))
             .arg("--user")
             .arg("--no-auto-names")
             .arg("--index-root")
@@ -268,4 +268,11 @@ async fn executable_user_mode_ingest_roundtrip() {
     assert_eq!(status["result"]["docs"], 1);
     assert_eq!(status["result"]["level_rule_counts"], json!({"rs":1}));
     assert_eq!(status["result"]["uploads"], 0);
+}
+
+/// MONGSPLIT2: 색인 서비스 실행 파일 이름이 원본(`kfind.exe`)과 다르다.
+#[test]
+fn executable_name_is_independent() {
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_mongdang-index"));
+    assert_eq!(exe.file_name().unwrap().to_string_lossy(), mongdang_ids::INDEX_EXE);
 }

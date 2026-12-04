@@ -5,6 +5,12 @@ edition = "2024"
 description = "몽땅검색 단축키 네이티브 창"
 license-file = "LICENSE"
 publish = false
+# MONGSPLIT2: 실행 파일 이름은 원본(ktm.exe)과 다르게(mongdang-ids::APP_EXE).
+autobins = false
+
+[[bin]]
+name = "mongdang"
+path = "src/main.rs"
 
 
 [dependencies]
@@ -13,6 +19,8 @@ kfind-core = { path = "../kfind/core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ui_theme = { path = "../ui_theme" }
+# MONGSPLIT2: 독립 모드 원문 발췌(보이는 문서만 원본 파일에서 다시 뽑음).
+kfind-doctext = { path = "../kfind/doctext" }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Console", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Time", "Win32_System_ProcessStatus", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Ime", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -21,6 +29,8 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gd
 
 [dev-dependencies]
 kfind-names = { path = "../kfind/names" }
-# MONGSPLIT1 D: 합성 HWPX 본문·위계 추출 → 색인 → 검색 시험.
-kfind-doctext = { path = "../kfind/doctext" }
+# MONGSPLIT2: 독립 모드 통합 보기 끝까지 시험(색인 서비스 본문 일꾼 + 파일명 색인, 시험용 파이프).
+kfind = { path = "../crates/kfind" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+tempfile = "3"
 zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2"] }

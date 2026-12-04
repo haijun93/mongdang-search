@@ -173,6 +173,8 @@ struct Ui {
     hidden_by_settings: bool,
     hotkey: String,
     hotkey_error: String,
+    /// MONGSPLIT2: 고른 단축키를 다른 앱이 써서 대안 단축키로 열 때의 안내(빈 검색 창에 보인다).
+    hotkey_notice: String,
     cancel: Arc<AtomicBool>,
     settings_path: PathBuf,
     warmed: bool,
@@ -1621,8 +1623,10 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
         // 힌트는 [통계]·[설정] 칩 왼쪽까지만(사이드바가 열려 제목이 밀리면 칩 위로 번졌다).
         let hint_right = (chips[0].0 - scale(h, 8)).min(buttons_left - scale(h, 8));
         if hint_left + scale(h, 60) < hint_right {
+            let hotkey = with(|u| u.hotkey.clone());
+            let hotkey = if hotkey.is_empty() { "단축키 없음".to_owned() } else { hotkey };
             text(
-                "Ctrl+Alt+Space · Esc 숨김 · Ctrl+L 테마",
+                &format!("{hotkey} · Esc 숨김 · Ctrl+L 테마"),
                 RECT {
                     left: hint_left,
                     top: 0,
@@ -2567,6 +2571,9 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                         u.state.folder_counts.len(),
                         index_totals(u),
                     ),
+                    _ if u.state.query.trim().is_empty() && !u.hotkey_notice.is_empty() => {
+                        (u.hotkey_notice.clone(), String::new())
+                    }
                     _ if u.state.query.trim().is_empty()
                         && !u.state.history_entries().is_empty() =>
                     {
@@ -4357,7 +4364,7 @@ pub fn run() -> Result<(), String> {
         let source = std::env::current_exe().map_err(|e| e.to_string())?;
         let destination = arg("--install-path")
             .map(PathBuf::from)
-            .unwrap_or_else(|| data.join("bin/ktm.exe"));
+            .unwrap_or_else(|| data.join("bin").join(ktm::ids::APP_EXE));
         if capture_dir.is_none() && crate::lifecycle::run(&args, &data, &source, &destination) {
             return Ok(());
         }
@@ -4540,6 +4547,7 @@ pub fn run() -> Result<(), String> {
                 hidden_by_settings: false,
                 hotkey: String::new(),
                 hotkey_error: String::new(),
+                hotkey_notice: String::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 settings_path: data.join("settings.json"),
                 warmed: pipe_mode_early,
@@ -4907,6 +4915,13 @@ pub fn run() -> Result<(), String> {
             Ok(t) => {
                 if let Some(error) = &t.error {
                     edit(|u| u.hotkey_error = error.clone());
+                }
+                // 대안 단축키로 등록했으면 그 단축키를 보이고 알린다(설정 값은 바꾸지 않는다).
+                if let Some(active) = &t.active {
+                    edit(|u| u.hotkey = active.clone());
+                }
+                if let Some(notice) = &t.notice {
+                    edit(|u| u.hotkey_notice = notice.clone());
                 }
                 Some(t)
             }

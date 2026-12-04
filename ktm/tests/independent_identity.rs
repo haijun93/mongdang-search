@@ -49,7 +49,7 @@ fn original_window_is_not_mistaken_for_ours() {
         assert!(!fake.is_null());
         let root = std::env::temp_dir().join(format!("mongsplit1-identity-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ktm"))
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_mongdang"))
             .arg("--status")
             .env("KTM_TEST_ROOT", &root)
             .env("LOCALAPPDATA", &root)
@@ -81,4 +81,12 @@ fn original_window_is_not_mistaken_for_ours() {
         assert!(!command.contains(ids::linked::DATA_DIR), "원본 자동 실행 값을 읽음: {command}");
         assert_eq!(value["name"], ids::APP_NAME);
     }
+}
+
+/// MONGSPLIT2: 실행 파일 이름이 원본(`ktm.exe`)과 다르다(작업 관리자·설치 폴더에서 헷갈리지 않음).
+#[test]
+fn executable_name_is_independent() {
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_mongdang"));
+    assert_eq!(exe.file_name().unwrap().to_string_lossy(), ids::APP_EXE);
+    assert!(!ids::ORIGINAL_EXES.iter().any(|o| exe.ends_with(o)));
 }
