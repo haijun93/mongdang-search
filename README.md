@@ -1,0 +1,94 @@
+# 몽땅검색 (mongdang-search)
+
+파일명·폴더명·본문·위계를 **한 번에, 실시간으로** 찾는 Windows 검색 앱입니다.
+한/글 업무 문서(HWPX·HWP)를 많이 다루는 환경을 위해 만들었고, Rust 로만 동작합니다.
+
+## 개발 원칙
+
+모든 설계·구현 결정은 아래 다섯 원칙을 기준으로 합니다(순서는 우선순위).
+
+1. **Rust 기반, 최고 속도 검색.** 첫 결과까지의 시간이 가장 중요한 지표입니다.
+2. **최저 리소스.** 메모리·CPU·디스크·배터리를 가장 적게 씁니다. 쉴 때 CPU 는 0% 여야 합니다.
+3. **Everything 보다 우수한 검색 앱.** 파일명 검색 속도는 Everything 수준 이상, 여기에 본문·위계·한국어 검색을 더합니다.
+   측정 기준은 [docs/GOALS.md](docs/GOALS.md).
+4. **파일명·폴더명·본문·위계 검색이 한 번에 실행되는 실시간 검색.** 한 입력으로 세 단(파일명·위계·본문)의 결과가
+   함께 나오고, 파일을 저장하면 곧바로 반영됩니다.
+5. **독립 실행.** 원본 앱(HWP_AutoDocFit, 파이썬·플러터) 없이 설치·실행됩니다. 원본 앱이 있으면 연동은 **선택**입니다.
+
+## 기능
+
+- 드라이브 전체 파일명·폴더명 색인(NTFS MFT·USN 변경 기록, 사용자 모드에서는 폴더 순회 + 감시)
+- 본문 문장 색인(2·3글자 조각 사전 `fst` + 문장 비트맵 `roaring`, 메모리 매핑)과 위계(제목·장·절·항·□○-* 항목) 순위
+- 한국어 질의: 초성(`ㅂㄱㅅ`), 조사 대체(`공영주차장을` → `공영주차장`), 약어(`행안부` ↔ `행정안전부`),
+  한자·영문 혼용(`기본계획안` ↔ `기본계획案`, `제5차` ↔ `第5次`), 오타 제안(`공영줘차장` → `공영주차장`)
+- 파일명 문법: 와일드카드(`*.hwp`), 또는(`(a|b)`), 제외(`-초안`), `ext:`, `size:`, `dm:`(고친 날짜), `path:`
+- 단축키로 여는 검색 창(기본 `Ctrl+Alt+Space`), 트레이, 밝게·어둡게·고대비 테마, 결과 CSV/TSV 내보내기
+- 문서 본문·위계 추출의 Rust 독자 구현(1단계: HWPX). 설계는 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+
+## 저장소 구성
+
+| 폴더 | 크레이트 | 역할 |
+|---|---|---|
+| `ktm/` | `ktm` | 앱(검색 창·트레이·단축키, 실행 파일 `ktm.exe`) |
+| `crates/kfind/` | `kfind` | 색인 서비스(Windows 서비스 또는 사용자 모드, 파이프 질의, 실행 파일 `kfind.exe`) |
+| `kfind/core/` | `kfind-core` | 본문 문장 색인·질의 엔진, 한국어 질의 규칙 |
+| `kfind/names/` | `kfind-names` | 파일명·폴더명 색인(MFT·USN·폴더 감시) |
+| `kfind/doctext/` | `kfind-doctext` | 문서 본문·위계 추출(HWPX) |
+| `ui_theme/` | `ui_theme` | 색 표·Windows 테마 감지 |
+| `crates/ids/` | `mongdang-ids` | 독립 식별자(앱 이름·창 클래스·파이프·서비스·설정 폴더) |
+
+독립 식별자(원본 앱과 겹치지 않음):
+
+| 항목 | 값 |
+|---|---|
+| 앱 이름 | 몽땅검색 |
+| 설정·자료 폴더 | `%LOCALAPPDATA%\MongdangSearch`, 서비스 색인은 `%ProgramData%\MongdangSearch` |
+| 창 클래스 | `MongdangSearch.Window` |
+| 색인 서비스 / 파이프 | `MongdangSearch.Index` / `\\.\pipe\MongdangSearch.Index` |
+| 자동 실행 값 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 의 `MongdangSearch` |
+| 테마 방송 메시지 | `MongdangSearchThemeChanged` |
+
+원본 앱 연동(선택): 명령줄 `--link-docfit` 또는 설정 파일 `"link_docfit": true`. 켜면 원본 앱이 만든 본문·위계 색인과
+문단 표, 화면 테마를 **읽기만** 합니다. 자세한 내용은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#원본-연동-모드).
+
+## 빌드
+
+Windows 10/11 x64, Rust 1.85 이상(에디션 2024).
+
+```powershell
+# 빌드 결과를 저장소 밖에 두려면(권장) CARGO_TARGET_DIR 을 정한다.
+$env:CARGO_TARGET_DIR = "E:\cargo-target\mongdang-search"
+cargo build --release            # ktm.exe(앱), kfind.exe(색인 서비스)
+```
+
+## 시험
+
+```powershell
+cargo test --workspace
+```
+
+시험은 실제 바탕 화면·문서·다운로드를 색인하지 않습니다. 합성 자료와 임시 폴더, 시험용 파이프만 씁니다.
+격리를 확실히 하려면 다음처럼 실행합니다.
+
+```powershell
+$env:DOCFIT_FORBID_REAL_DATA = "1"   # 색인 서비스가 사용자 폴더를 스스로 훑지 않음
+$env:USERPROFILE = "<빈 임시 폴더>"   # CARGO_HOME·RUSTUP_HOME 은 원래 값으로 따로 지정
+Remove-Item Env:OneDrive, Env:OneDriveConsumer -ErrorAction SilentlyContinue
+cargo test --workspace
+```
+
+시험이 설치·자동 실행 등록·실행 중인 앱이나 설치된 서비스를 조작하지 않습니다.
+
+## 문서
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): 구조, 독립 식별자, 연동 모드, 본문·위계 색인의 Rust 독자 구현 설계와 단계 계획
+- [docs/GOALS.md](docs/GOALS.md): Everything 보다 우수함의 측정 기준표와 현재 값
+- [docs/MONGSPLIT1_RESULT_2026-12-04.md](docs/MONGSPLIT1_RESULT_2026-12-04.md): 독립 저장소 분리 1단계 결과
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): 외부 크레이트 라이선스
+
+## 라이선스
+
+[LICENSE](LICENSE) 를 보세요. 저장소 기본은 MIT 이지만, 검색 엔진 폴더 `kfind/`(하위 포함)와 `crates/kfind/` 는
+PolyForm Strict 1.0.0 + 출처 표시 조건을 따릅니다(`kfind/LICENSE`). 앱 `ktm/` 에도 같은 PolyForm 본문(`ktm/LICENSE`)이
+들어 있어 루트 예외 목록과 어긋납니다 — 저작권자의 정리가 필요합니다([docs/ARCHITECTURE.md §7](docs/ARCHITECTURE.md#7-라이선스-정리-필요)).
+외부 크레이트는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
