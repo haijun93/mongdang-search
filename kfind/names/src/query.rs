@@ -109,6 +109,18 @@ impl Ini {
             .collect()
     }
 
+    /// 이 무늬 글자에 맞는 글자의 UTF-8 첫 바이트들(1~3개). 이어지는 바이트(0x80~0xBF)와 겹치지 않는다.
+    fn lead_bytes(self) -> Vec<u8> {
+        let lead = |c: u32| char::from_u32(c).map(|ch| ch.encode_utf8(&mut [0; 4]).as_bytes()[0]);
+        let mut out: Vec<u8> = match self {
+            Ini::Ch(c) => lead(c).into_iter().collect(),
+            Ini::Cho(lo, hi, j) => [lead(lo), lead(hi), lead(j)].into_iter().flatten().collect(),
+        };
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     #[inline]
     fn eq(self, c: u32) -> bool {
         match self {
@@ -137,6 +149,23 @@ fn decode_at(s: &[u8], i: usize) -> (u32, usize) {
 /// 초성 무늬에 반드시 그대로 들어 있는 가장 긴 조각(자음이 아닌 글자 연속, 후보 좁히기용). 없으면 빈 값.
 fn initials_hint(p: &str) -> Vec<u8> {
     p.split(|c| choseong_index(c).is_some()).max_by_key(|s| s.len()).unwrap_or("").as_bytes().to_vec()
+}
+
+/// `at` 에서 시작하는 글자들이 초성 무늬에 맞는가(바이트 선필터 뒤 확인용, 항목 경계는 부르는 쪽이 다시 본다).
+#[inline]
+fn initials_at(pat: &[Ini], hay: &[u8], at: usize) -> bool {
+    let mut j = at;
+    for p in pat {
+        if j >= hay.len() {
+            return false;
+        }
+        let (c, m) = decode_at(hay, j);
+        if !p.eq(c) {
+            return false;
+        }
+        j += m;
+    }
+    true
 }
 
 /// 이름 비교형에 초성 무늬에 맞는 연속 구간이 있는가.
@@ -765,6 +794,8 @@ struct Plan<'q> {
     walk: bool,
     walk_all: bool,
     deny: Vec<u32>,
+    /// MONGSPLIT2: 낱말 없이 초성 무늬만 있을 때의 바이트 선필터(첫 무늬 글자의 UTF-8 첫 바이트들).
+    initials_scan: Option<(Vec<Ini>, Vec<u8>)>,
 }
 
 #[derive(Default)]
@@ -989,6 +1020,9 @@ impl<'q> Plan<'q> {
             (None, None) => None,
         };
         let Some((fin, off, pool)) = found else {
+            if let Some((pat, leads)) = &self.initials_scan {
+                return self.scan_initials(v, a, b, pat, leads, collect, cancel);
+            }
             for i in a..b {
                 if (i & 0xFFFF) == 0 && cancelled(cancel) {
                     return Err(Error::Cancelled);
@@ -1028,6 +1062,63 @@ impl<'q> Plan<'q> {
             if (n & 0x3FFF) == 0 && cancelled(cancel) {
                 return Err(Error::Cancelled);
             }
+        }
+        Ok(out)
+    }
+
+    /// MONGSPLIT2: 초성 무늬만 있는 질의의 훑기. 글자마다 풀어 비교하던 것을, 첫 무늬 글자의 UTF-8 첫 바이트를
+    /// `memchr`(SIMD)로 찾아 그 자리에서만 무늬를 맞춰 보고, 맞으면 항목을 찾아 전체 조건(`accept`)으로 확인한다.
+    /// 결과는 예전 훑기와 같다(같은 `accept`).
+    #[allow(clippy::too_many_arguments)]
+    fn scan_initials(
+        &self,
+        v: &View,
+        a: u32,
+        b: u32,
+        pat: &[Ini],
+        leads: &[u8],
+        collect: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Out> {
+        let mut out = Out::default();
+        let off = v.fold_off;
+        let base = off[a as usize] as usize;
+        let hay = &v.fold[base..off[b as usize] as usize];
+        let find = |h: &[u8]| match *leads {
+            [x] => memchr::memchr(x, h),
+            [x, y] => memchr::memchr2(x, y, h),
+            [x, y, z, ..] => memchr::memchr3(x, y, z, h),
+            [] => None,
+        };
+        let (mut pos, mut cur, b) = (0usize, a as usize, b as usize);
+        let mut n = 0u32;
+        while pos < hay.len() {
+            let Some(r) = find(&hay[pos..]) else { break };
+            let at = pos + r;
+            n += 1;
+            if (n & 0x3FFF) == 0 && cancelled(cancel) {
+                return Err(Error::Cancelled);
+            }
+            if !initials_at(pat, hay, at) {
+                pos = at + 1;
+                continue;
+            }
+            let p = (base + at) as u32;
+            let mut step = 1usize;
+            while cur + step < b && off[cur + step] <= p {
+                step <<= 1;
+            }
+            let lo = cur + (step >> 1);
+            let hi = (cur + step).min(b);
+            cur = lo + off[lo..hi].partition_point(|&o| o <= p) - 1;
+            if self.accept(v, cur as u32, false, true) {
+                self.take(v, cur as u32, &mut out, collect);
+            }
+            cur += 1;
+            if cur >= b {
+                break;
+            }
+            pos = off[cur] as usize - base;
         }
         Ok(out)
     }
@@ -1265,6 +1356,20 @@ fn plan<'q>(v: &View, q: &'q Query, opts: &Options, reduced: &[&'q [u8]], hints:
         walk: has_cond,
         walk_all,
         deny: opts.deny.clone(),
+        // 확장자 조건이 있으면 예전 항목별 훑기가 확장자로 먼저 거르므로 더 빠르다(측정: ext:hwpx 26ms 대 48ms).
+        initials_scan: q
+            .exts
+            .is_empty()
+            .then_some(())
+            .and_then(|_| q.any.iter()
+            .find_map(|g| match g.as_slice() {
+                [NameTerm::Initials(p)] => Some(Ini::compile(p)),
+                _ => None,
+            })
+            .and_then(|pat| {
+                let leads = pat.first()?.lead_bytes();
+                Some((pat, leads))
+            })),
     }
 }
 
@@ -1599,6 +1704,55 @@ mod local {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MONGSPLIT2: 초성 바이트 선필터 훑기가 이름마다 글자를 풀어 맞추던 예전 방식(`initials_match`)과 같은 결과.
+    /// 항목 경계를 넘는 가짜 일치(앞 이름 끝 + 뒤 이름 앞), 자모가 그대로 든 이름, 큰 범위(병렬 훑기)를 포함한다.
+    #[test]
+    fn initials_prefilter_equals_brute_force() {
+        let pieces = ["보", "고", "서", "ㅂ", "ㄱ", "a", "예", "산", "주", "차", "장", "_", "1", "ㅅ", "ㅈ", "회", "의", "록"];
+        let mut b = crate::Builder::new();
+        b.add_volume("C:", 5);
+        b.push(0, 6, 5, "폴더", 0x10);
+        let mut seed = 7u64;
+        let mut names = Vec::new();
+        for i in 0..60_000u64 {
+            let mut s = String::new();
+            for _ in 0..(1 + i % 7) {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                s.push_str(pieces[(seed >> 33) as usize % pieces.len()]);
+            }
+            names.push(s.clone());
+            b.push(0, 100 + i, 6, &s, 0);
+        }
+        // 경계: '…보' + '고서…' 는 이어 붙이면 ㅂㄱㅅ 이지만 어느 한 이름에도 없다.
+        b.push(0, 99_000_000, 6, "가나다보", 0);
+        b.push(0, 99_000_001, 6, "고서라", 0);
+        let index = b.finish();
+        let v = index.view();
+        for pattern in ["ㅂㄱㅅ", "ㅈㅊㅈ", "ㅎㅇㄹ", "ㅅㅅ", "ㅂa", "ㄱㅅ ㅂㄱ", "ㅇㅅ ext:없음"] {
+            let q = parse(pattern);
+            let opts = Options { limit: usize::MAX, ..Options::default() };
+            let got = search(&v, &q, &opts).unwrap();
+            let pats: Vec<Vec<Ini>> = q
+                .any
+                .iter()
+                .filter_map(|g| match g.as_slice() {
+                    [NameTerm::Initials(p)] => Some(Ini::compile(p)),
+                    _ => None,
+                })
+                .collect();
+            let want = (0..v.len() as u32)
+                .filter(|&i| v.flags[i as usize] & flag::DIR == 0)
+                .filter(|&i| pats.iter().all(|p| initials_match(p, v.fold_of(i))))
+                .filter(|_| !pattern.contains("ext:"))
+                .count();
+            assert_eq!(got.total, want, "{pattern}");
+        }
+        let q = parse("ㅂㄱㅅ");
+        let top = search(&v, &q, &Options { limit: usize::MAX, ..Options::default() }).unwrap();
+        let hit_names: Vec<&str> = top.top.iter().map(|&i| v.name_of(i)).collect();
+        assert!(!hit_names.contains(&"가나다보") && !hit_names.contains(&"고서라"), "경계를 넘는 일치는 없다");
+    }
 
     #[test]
     fn parse_basic() {
