@@ -1,4 +1,5 @@
 //! 몽땅검색 색인 서비스(파일명·본문 색인, 파이프 질의). 이름은 원본 앱과 겹치지 않는다(`mongdang-ids`).
+pub mod content;
 pub mod doctable;
 pub mod errlog;
 pub mod ingest;

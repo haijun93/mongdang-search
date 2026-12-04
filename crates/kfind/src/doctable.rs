@@ -338,6 +338,46 @@ impl DocTable {
         Ok(())
     }
 
+    /// 여러 문서를 한 번의 기록으로 적는다(본문 일꾼의 묶음 커밋 뒤).
+    pub fn put_many(&mut self, items: Vec<(String, u64, DocMeta, Vec<u32>)>) -> Result<()> {
+        let lines: Vec<Line> = items.into_iter().map(|(key, id, meta, spans)| Line::Put { key, id, meta, spans }).collect();
+        self.append_many(&lines)?;
+        for line in lines {
+            self.apply(line);
+        }
+        Ok(())
+    }
+
+    /// 여러 문서를 한 번의 기록으로 지운다. 지운 수.
+    pub fn remove_many(&mut self, keys: &[String]) -> Result<usize> {
+        let lines: Vec<Line> = keys.iter().filter(|k| self.docs.contains_key(*k)).map(|k| Line::Del { key: k.clone() }).collect();
+        let n = lines.len();
+        self.append_many(&lines)?;
+        for line in lines {
+            self.apply(line);
+        }
+        Ok(n)
+    }
+
+    fn append_many(&mut self, lines: &[Line]) -> Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        if self.lines + lines.len() > 2 * (self.docs.len() + lines.len()) + 1000 {
+            self.compact()?;
+        }
+        let mut bytes = Vec::new();
+        for line in lines {
+            bytes.extend(serde_json::to_vec(line)?);
+            bytes.push(b'\n');
+        }
+        let mut f = File::options().create(true).append(true).open(&self.path)?;
+        f.write_all(&bytes)?;
+        f.flush()?;
+        self.lines += lines.len();
+        Ok(())
+    }
+
     /// 문서를 지운다(색인 커밋 뒤에 부른다). 있었으면 그 ID.
     pub fn remove(&mut self, key: &str) -> Result<Option<u64>> {
         let Some(id) = self.docs.get(key).map(|e| e.id) else {

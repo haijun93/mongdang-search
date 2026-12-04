@@ -678,7 +678,7 @@ fn normalized_path(value: &str) -> String {
 
 /// SID의 프로필 경로(`ProfileList\<SID>\ProfileImagePath`).
 #[cfg(windows)]
-fn profile_path(sid: &str) -> Option<String> {
+pub(crate) fn profile_path(sid: &str) -> Option<String> {
     use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW};
     let key: Vec<u16> = format!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\{sid}").encode_utf16().chain([0]).collect();
     let val: Vec<u16> = "ProfileImagePath".encode_utf16().chain([0]).collect();

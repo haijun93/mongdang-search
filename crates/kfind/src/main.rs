@@ -56,7 +56,7 @@ fn run() -> Result<()> {
                 })?;
                 println!("저장된 대체 방식: {mode:?}");
                 match mode {
-                    Fallback::User => user_mode(user_index()?, kfind::PIPE_NAME, true),
+                    Fallback::User => user_mode(user_index()?, kfind::PIPE_NAME, true, None),
                     Fallback::Task => install_task(),
                 }
             }
@@ -81,10 +81,11 @@ fn run() -> Result<()> {
                 .and_then(|w| w[1].to_str())
                 .unwrap_or(kfind::PIPE_NAME),
             auto_names_allowed(&args, std::env::var_os(mongdang_ids::FORBID_REAL_DATA_ENV).as_deref()),
+            content_roots(&args),
         ),
         _ => {
             println!(
-                "kfind --install | --start | --restart | --stop | --uninstall | --service | --user [--index-root DIR] [--no-auto-names]\nSCM operations: [--data-root DIR]. Pipe: length-prefixed UTF-8 JSON (u32 little endian), query/cancel/status."
+                "kfind --install | --start | --restart | --stop | --uninstall | --service | --user [--index-root DIR] [--no-auto-names] [--content-root DIR ...]\nSCM operations: [--data-root DIR]. Pipe: length-prefixed UTF-8 JSON (u32 little endian), query/cancel/status."
             );
             Ok(())
         }
@@ -107,7 +108,16 @@ fn auto_names_allowed(args: &[std::ffi::OsString], forbid_real_data: Option<&std
             .iter()
             .any(|a| a == "--no-auto-names" || a == "--index-root" || a == "--pipe-name")
 }
-fn user_mode(root: PathBuf, name: &str, auto_names: bool) -> Result<()> {
+/// `--content-root DIR`(여러 번): 본문 일꾼 등록 폴더. 없으면 None(저장된 것).
+fn content_roots(args: &[std::ffi::OsString]) -> Option<Vec<String>> {
+    let roots: Vec<String> = args
+        .windows(2)
+        .filter(|w| w[0] == "--content-root")
+        .map(|w| w[1].to_string_lossy().into_owned())
+        .collect();
+    (!roots.is_empty()).then_some(roots)
+}
+fn user_mode(root: PathBuf, name: &str, auto_names: bool, content: Option<Vec<String>>) -> Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     let (_sender, receiver) = tokio::sync::watch::channel(false);
     // 서비스 없이도 파일명 검색이 되도록 바탕 화면·문서·다운로드로 파일명 색인을 스스로 만든다.
@@ -116,7 +126,7 @@ fn user_mode(root: PathBuf, name: &str, auto_names: bool) -> Result<()> {
     } else {
         Vec::new()
     };
-    runtime.block_on(kfind::pipe::run_user(name, root, receiver, auto_roots))
+    runtime.block_on(kfind::pipe::run_user_with_content(name, root, receiver, auto_roots, content))
 }
 fn install_task() -> Result<()> {
     let exe = std::env::current_exe()?;

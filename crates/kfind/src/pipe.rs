@@ -141,6 +141,20 @@ pub enum Request {
         roots: Option<Vec<String>>,
     },
     NamesStatus {},
+    /// MONGSPLIT2: 본문 일꾼 등록 폴더 바꾸기(요청한 사용자 색인). 사용자 모드는 서비스를 띄운 사용자만,
+    /// 서비스 모드는 그 사용자 프로필 안 폴더만.
+    ContentRoots {
+        roots: Vec<String>,
+    },
+    /// MONGSPLIT2: 본문 일꾼 상태(진행·건너뛴 문서와 이유).
+    ContentStatus {},
+}
+
+/// 본문 일꾼이 넣을 문서 하나.
+pub struct ContentDoc {
+    pub key: String,
+    pub meta: DocMeta,
+    pub paras: Vec<Para>,
 }
 /// `query` 요청.
 #[derive(Deserialize, Debug)]
@@ -277,6 +291,7 @@ pub struct Handler {
     mode: &'static str,
     last_error: Arc<Mutex<Option<String>>>,
     names: Arc<crate::names::NamesService>,
+    content: Arc<crate::content::Content>,
 }
 struct QueryLease {
     active: Active,
@@ -362,7 +377,127 @@ impl Handler {
             mode,
             last_error: Arc::new(Mutex::new(None)),
             names: crate::names::NamesService::new(mode),
+            content: Arc::new(crate::content::Content::default()),
         }
+    }
+    /// 사용자 색인 폴더들의 뿌리.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+    /// MONGSPLIT2 본문 일꾼.
+    pub fn content(&self) -> &Arc<crate::content::Content> {
+        &self.content
+    }
+    /// 본문 일꾼을 띄운다. `initial`: 시작 때 정할 (SID, 등록 폴더).
+    pub fn start_content(&self, initial: Vec<(String, Vec<String>)>) -> Result<()> {
+        self.content.start(self.clone(), initial)
+    }
+    /// 등록 폴더 바꾸기(프로세스 안에서 부르는 믿는 경로: 시험·시작 인자). 파이프 요청은 `content_roots`.
+    pub fn set_content_roots(&self, sid: &str, roots: Vec<String>) -> Result<Value> {
+        if !valid_sid(sid) {
+            return Err("invalid client SID".into());
+        }
+        let roots = crate::content::validate_roots(&roots, None)?;
+        self.content.set_roots(sid, roots)?;
+        Ok(self.content.status_json(Some(sid)))
+    }
+    /// 등록 폴더 아래 문서 열쇠와 (크기, 수정 시각). `prefix` 는 `fs:c:\폴더\` 꼴.
+    pub(crate) fn content_keys_under(&self, sid: &str, prefix: &str) -> Result<HashMap<String, (u64, i64)>> {
+        let Some(store) = self.store(sid, false)? else {
+            return Ok(HashMap::new());
+        };
+        let s = store.lock().map_err(|_| "store poisoned")?;
+        Ok(s
+            .table
+            .iter_after(Some(prefix))
+            .take_while(|(k, _)| k.starts_with(prefix))
+            .map(|(k, e)| (k.to_owned(), (e.meta.size, e.meta.mtime)))
+            .collect())
+    }
+    /// 본문 일꾼의 넣기·빼기를 한 번에 커밋한다. 뺀 문서 수.
+    pub(crate) fn content_apply(&self, sid: &str, puts: Vec<ContentDoc>, removes: Vec<String>) -> Result<u64> {
+        let store = self.store(sid, true)?.ok_or("store unavailable")?;
+        let mut guard = store.lock().map_err(|_| "store poisoned")?;
+        let s = &mut *guard;
+        // 같은 열쇠가 두 번이면 뒤의 것.
+        let mut seen = std::collections::HashSet::new();
+        let mut docs: Vec<ContentDoc> = puts.into_iter().rev().filter(|d| seen.insert(d.key.clone())).collect();
+        docs.reverse();
+        let mut prepared = Vec::new();
+        for d in docs {
+            if check_replace(s.table.get(&d.key).map(|e| &e.meta), &d.meta).is_err() {
+                continue;
+            }
+            let id = s.table.id_for(&d.key);
+            let file_type = std::path::Path::new(&d.meta.path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase);
+            prepared.push((id, d, file_type));
+        }
+        let mut rm: Vec<(String, u64)> = removes
+            .into_iter()
+            .filter(|k| !seen.contains(k))
+            .filter_map(|k| s.table.get(&k).map(|e| (k.clone(), e.id)))
+            .collect();
+        rm.sort_unstable();
+        rm.dedup();
+        if prepared.is_empty() && rm.is_empty() {
+            return Ok(0);
+        }
+        let mut spans_out: Vec<Vec<u32>> = Vec::with_capacity(prepared.len());
+        self.write(sid, s, |w| {
+            for (id, d, file_type) in &prepared {
+                let (sents, spans) = sentences(&d.paras);
+                let meta = kfind_core::DocumentMeta { path: Some(d.meta.path.clone()), file_type: file_type.clone() };
+                w.add_document_with_meta(*id, d.meta.date, &meta, &sents)?;
+                spans_out.push(spans);
+            }
+            for (_, id) in &rm {
+                w.delete_document(*id)?;
+            }
+            Ok(())
+        })?;
+        let items = prepared.into_iter().zip(spans_out).map(|((id, d, _), spans)| (d.key, id, d.meta, spans)).collect();
+        s.table.put_many(items)?;
+        let keys: Vec<String> = rm.into_iter().map(|(k, _)| k).collect();
+        Ok(s.table.remove_many(&keys)? as u64)
+    }
+    /// 사용자 색인이 깨졌는지 보고, 깨졌으면 비운 새 색인으로 바꾼다(문서 표도 비움). 새로 만들었으면 true.
+    pub(crate) fn content_check(&self, sid: &str) -> Result<bool> {
+        let dir = self.root.join(sid);
+        if !dir.is_dir() {
+            return Ok(false);
+        }
+        let table_bad = crate::doctable::DocTable::load(&dir).is_err();
+        let index_bad = dir.join("MANIFEST.kfm").is_file()
+            && match Index::open(&dir) {
+                Err(kfind_core::Error::Corrupt(_)) => true,
+                // 목록이 가리키는 조각 파일이 없거나 잘림.
+                Err(kfind_core::Error::Io(e)) => matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof
+                ),
+                _ => false,
+            };
+        let writer_bad = !index_bad
+            && dir.join("MANIFEST.kfm").is_file()
+            && self.stores.lock().ok().and_then(|m| m.get(sid).cloned()).is_none()
+            && matches!(Writer::open(&dir, Default::default()), Err(kfind_core::Error::Corrupt(_)));
+        if !(table_bad || index_bad || writer_bad) {
+            return Ok(false);
+        }
+        self.note_error(&format!("rebuilt corrupt index for {sid}"));
+        // 열린 읽기·쓰기 쪽을 놓아야 파일을 바꿀 수 있다.
+        self.indices.lock().map_err(|_| "index registry poisoned")?.remove(sid);
+        self.stores.lock().map_err(|_| "store registry poisoned")?.remove(sid);
+        match std::fs::remove_file(dir.join(crate::doctable::FILE_NAME)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        drop(Writer::create(&dir, Default::default())?);
+        Ok(true)
     }
     /// FN1 파일명 색인(서비스 시작 때 만들기·멈출 때 USN 따라가기 정리에 쓴다).
     pub fn names(&self) -> &Arc<crate::names::NamesService> {
@@ -646,6 +781,27 @@ impl Handler {
             }
             Request::NamesBuild { roots } => self.names.build(roots),
             Request::NamesStatus {} => self.names.status(),
+            Request::ContentRoots { roots } => {
+                let allowed = if self.mode == "service" {
+                    // 서비스(SYSTEM)는 그 사용자 프로필 안 폴더만 읽는다(다른 사용자 파일을 대신 읽지 않게).
+                    Some(PathBuf::from(
+                        crate::names::profile_path(sid).ok_or("user profile unknown: content roots refused")?,
+                    ))
+                } else {
+                    // 사용자 모드 서비스는 띄운 사용자의 권한으로 읽으므로 그 사용자만 정할 수 있다.
+                    if current_sid()? != sid {
+                        return Err("content roots: only the user running the service may set them".into());
+                    }
+                    None
+                };
+                let roots = crate::content::validate_roots(&roots, allowed.as_deref())?;
+                if !self.content.running() {
+                    return Err("content worker not running".into());
+                }
+                self.content.set_roots(sid, roots)?;
+                Ok(self.content.status_json(Some(sid)))
+            }
+            Request::ContentStatus {} => Ok(self.content.status_json(Some(sid))),
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -971,7 +1127,7 @@ pub async fn run_bound_mode(
     stop: tokio::sync::watch::Receiver<bool>,
     mode: &'static str,
 ) -> Result<()> {
-    run_bound_mode_with(pipe, name, root, stop, mode, Vec::new()).await
+    run_bound_mode_with(pipe, name, root, stop, mode, Vec::new(), None).await
 }
 
 /// 사용자 모드(`--user`)로 서버를 돌린다. 서비스 없이도 파일명 검색이 되도록 시작하자마자 `auto_roots`
@@ -982,8 +1138,20 @@ pub async fn run_user(
     stop: tokio::sync::watch::Receiver<bool>,
     auto_roots: Vec<String>,
 ) -> Result<()> {
+    run_user_with_content(name, root, stop, auto_roots, None).await
+}
+
+/// MONGSPLIT2: 사용자 모드 + 본문 일꾼 등록 폴더. `content_roots` 가 Some 이면 이 사용자의 등록 폴더를 그것으로 정한다
+/// (None 이면 저장된 등록 폴더, 그것도 없고 `auto_roots` 가 있으면 그 폴더들).
+pub async fn run_user_with_content(
+    name: &str,
+    root: PathBuf,
+    stop: tokio::sync::watch::Receiver<bool>,
+    auto_roots: Vec<String>,
+    content_roots: Option<Vec<String>>,
+) -> Result<()> {
     let pipe = create(name, true)?;
-    run_bound_mode_with(pipe, name, root, stop, "user", auto_roots).await
+    run_bound_mode_with(pipe, name, root, stop, "user", auto_roots, content_roots).await
 }
 
 async fn run_bound_mode_with(
@@ -993,8 +1161,25 @@ async fn run_bound_mode_with(
     mut stop: tokio::sync::watch::Receiver<bool>,
     mode: &'static str,
     auto_roots: Vec<String>,
+    content_roots: Option<Vec<String>>,
 ) -> Result<()> {
     let handler = Handler::with_mode(root, mode);
+    // 본문 일꾼: 시작 인자로 준 폴더, 아니면 저장된 폴더, 처음이면 자동 폴더(실제 사용자 폴더 금지 환경에서는 없음).
+    let initial = match (mode, content_roots) {
+        ("user", Some(roots)) => vec![(current_sid()?, crate::content::validate_roots(&roots, None)?)],
+        ("user", None) if !auto_roots.is_empty() => {
+            let sid = current_sid()?;
+            if handler.root().join(&sid).join(crate::content::ROOTS_FILE).is_file() {
+                Vec::new()
+            } else {
+                vec![(sid, auto_roots.clone())]
+            }
+        }
+        _ => Vec::new(),
+    };
+    if let Err(e) = handler.start_content(initial) {
+        handler.note_error(&format!("content worker: {e}"));
+    }
     if mode == "service" {
         // 서비스는 시작하자마자 드라이브 전체 이름 색인을 만든다(그동안 names_query는 상태를 알려 줌).
         if let Err(e) = handler.names().build(None) {
@@ -1021,6 +1206,7 @@ async fn run_bound_mode_with(
     clients.abort_all();
     while clients.join_next().await.is_some() {}
     handler.names().shutdown();
+    handler.content().shutdown();
     Ok(())
 }
 #[cfg(test)]

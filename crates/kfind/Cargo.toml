@@ -8,11 +8,15 @@ publish = false
 mongdang-ids = { path = "../ids" }
 kfind-core = { path = "../../kfind/core" }
 kfind-names = { path = "../../kfind/names" }
+# MONGSPLIT2 본문 일꾼: 문서 본문·위계 추출.
+kfind-doctext = { path = "../../kfind/doctext" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
 windows-service = "0.8"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Pipes", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_IO"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Pipes", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_IO", "Win32_System_Power"] }
 [dev-dependencies]
 tempfile = "3"
+# MONGSPLIT2: 합성 문서(doctext 시험 도우미) 만들기.
+zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2"] }
 windows-sys = { version = "0.59", features = ["Win32_System_ProcessStatus", "Win32_Storage_FileSystem"] }

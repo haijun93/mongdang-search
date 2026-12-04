@@ -207,6 +207,7 @@ name = "kfind"
 version = "0.1.0"
 dependencies = [
  "kfind-core",
+ "kfind-doctext",
  "kfind-names",
  "mongdang-ids",
  "serde",
@@ -215,6 +216,7 @@ dependencies = [
  "tokio",
  "windows-service",
  "windows-sys 0.59.0",
+ "zip",
 ]
 
 [[package]]
