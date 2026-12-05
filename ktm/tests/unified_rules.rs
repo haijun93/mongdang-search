@@ -7,6 +7,17 @@ use std::sync::atomic::AtomicBool;
 #[allow(dead_code)]
 mod eval;
 
+/// MONGSPLIT5: 합친 단 표시 — 첫 단이 주인, 그 뒤는 서로 다른 아래 단만 순서대로(사양 변경, 예전엔 주인 하나).
+fn owner(r: &Row) -> ResultKind {
+    let rank = |k: &ResultKind| match k {
+        ResultKind::Names => 0,
+        ResultKind::Hierarchy => 1,
+        ResultKind::Body => 2,
+    };
+    assert!(r.match_kinds.windows(2).all(|w| rank(&w[0]) < rank(&w[1])), "{:?}", r.match_kinds);
+    r.match_kinds[0]
+}
+
 fn rows(prefix: &str, n: usize, level: u8) -> Vec<Row> {
     (0..n)
         .map(|i| Row { path: format!(r"Z:\{prefix}\{i}.hwp"), name: format!("{prefix}{i}"), level, ..Row::default() })
@@ -26,7 +37,7 @@ fn hierarchy_tier_keeps_heading_matches_and_body_only_matches_move_to_body() {
     let page = session.page(Cursor::default(), 80).unwrap();
     for row in &page.answer.rows {
         let want = if row.level < unified::BODY_LEVEL { ResultKind::Hierarchy } else { ResultKind::Body };
-        assert_eq!(row.match_kinds, [want], "{}", row.path);
+        assert_eq!(owner(row), want, "{}", row.path);
     }
 }
 
@@ -39,7 +50,7 @@ fn a_page_fills_slots_left_by_short_tiers_in_tier_order() {
     ]);
     let first = session.page(Cursor::default(), 80).unwrap();
     assert_eq!(first.answer.rows.len(), 80, "빈 본문 칸은 다른 단으로 채운다");
-    let count = |kind| first.answer.rows.iter().filter(|r| r.match_kinds == [kind]).count();
+    let count = |kind| first.answer.rows.iter().filter(|r| owner(r) == kind).count();
     // 단별 몫(20/20/40)을 먼저 주고, 남는 40칸은 파일명 → 위계 순서로 채운다.
     assert_eq!((count(ResultKind::Names), count(ResultKind::Hierarchy)), (60, 20));
     // 단 순서는 그대로다.

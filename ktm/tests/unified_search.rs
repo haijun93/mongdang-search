@@ -1,8 +1,21 @@
 #[path = "../examples/unified_support/mod.rs"]
 mod support;
+use ktm::backend::Row;
 use ktm::backend::unified;
 use ktm::tm_state::ResultKind;
 use std::sync::atomic::AtomicBool;
+
+
+/// MONGSPLIT5: 합친 단 표시 — 첫 단이 주인, 그 뒤는 서로 다른 아래 단만 순서대로(사양 변경, 예전엔 주인 하나).
+fn owner(r: &Row) -> ResultKind {
+    let rank = |k: &ResultKind| match k {
+        ResultKind::Names => 0,
+        ResultKind::Hierarchy => 1,
+        ResultKind::Body => 2,
+    };
+    assert!(r.match_kinds.windows(2).all(|w| rank(&w[0]) < rank(&w[1])), "{:?}", r.match_kinds);
+    r.match_kinds[0]
+}
 
 #[test]
 fn seeded_thousand_documents_have_exact_tiers_order_identity_and_evidence() {
@@ -40,7 +53,10 @@ fn seeded_thousand_documents_have_exact_tiers_order_identity_and_evidence() {
         let ids: Vec<_> = rows.iter().map(|r| corpus.id_for(r)).collect();
         let unique: std::collections::HashSet<_> = ids.iter().collect();
         assert_eq!(unique.len(), ids.len(), "{query}: duplicate documents");
-        assert!(rows.iter().all(|r| r.match_kinds.len() == 1));
+        // 주인 단 검사(합친 아래 단은 순서만 확인).
+        rows.iter().for_each(|r| {
+            owner(r);
+        });
         match query {
             "예산집행" => {
                 // Independent, hand-computable oracle: names are lexical 230..259,
@@ -54,19 +70,19 @@ fn seeded_thousand_documents_have_exact_tiers_order_identity_and_evidence() {
                 assert_eq!(ids, expected);
                 assert_eq!(
                     rows.iter()
-                        .filter(|r| r.match_kinds == [ResultKind::Names])
+                        .filter(|r| owner(r) == ResultKind::Names)
                         .count(),
                     20
                 );
                 assert_eq!(
                     rows.iter()
-                        .filter(|r| r.match_kinds == [ResultKind::Hierarchy])
+                        .filter(|r| owner(r) == ResultKind::Hierarchy)
                         .count(),
                     20
                 );
                 assert_eq!(
                     rows.iter()
-                        .filter(|r| r.match_kinds == [ResultKind::Body])
+                        .filter(|r| owner(r) == ResultKind::Body)
                         .count(),
                     40
                 );
@@ -87,19 +103,19 @@ fn seeded_thousand_documents_have_exact_tiers_order_identity_and_evidence() {
                         .answer
                         .rows
                         .iter()
-                        .all(|r| r.match_kinds == [ResultKind::Names])
+                        .all(|r| owner(r) == ResultKind::Names)
                 );
             }
             "2026; 공사 계약" => {
                 // Both groups occur in separate paragraphs; 905/906 have only one
                 // group and must never enter the document intersection.
                 assert_eq!(ids, [901, 904, 903, 902]);
-                assert_eq!(rows[0].match_kinds, [ResultKind::Names]);
+                assert_eq!(owner(&rows[0]), ResultKind::Names);
                 // UNIFIED3: 902~904는 일반 본문(위계 8) 문단에서만 일치하므로 위계가 아닌 본문 단이다.
                 assert!(
                     rows[1..]
                         .iter()
-                        .all(|r| r.match_kinds == [ResultKind::Body])
+                        .all(|r| owner(r) == ResultKind::Body)
                 );
                 assert_eq!(snapshots[2].answer.groups, ["2026", "공사 계약"]);
             }
