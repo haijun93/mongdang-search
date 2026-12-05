@@ -10,6 +10,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[path = "../examples/unified_support/mod.rs"]
 mod support;
 
+/// 합친 단 표시: 주인 뒤에는 서로 다른, 주인보다 아래 단만 순서대로 온다.
+fn assert_lower_tiers(kinds: &[ResultKind]) {
+    let rank = |k: &ResultKind| match k {
+        ResultKind::Names => 0,
+        ResultKind::Hierarchy => 1,
+        ResultKind::Body => 2,
+    };
+    assert!(!kinds.is_empty());
+    assert!(kinds.windows(2).all(|w| rank(&w[0]) < rank(&w[1])), "{kinds:?}");
+}
+
 fn answer(ids: impl IntoIterator<Item = u64>) -> Answer {
     Answer {
         rows: ids
@@ -78,7 +89,9 @@ fn global_tiers_and_every_page_match_independent_exhaustive_oracle() {
             assert!(!page.answer.rows.is_empty());
             assert!(page.answer.rows.len() <= limit.min(80));
             for row in page.answer.rows {
-                assert_eq!(row.match_kinds, [expected[&row.doc_id]]);
+                // MONGSPLIT5: 첫 단이 주인(가장 높은 단), 그 뒤는 같은 문서가 함께 맞은 아래 단(사양 변경, 예전엔 주인 하나).
+                assert_eq!(row.match_kinds[0], expected[&row.doc_id]);
+                assert_lower_tiers(&row.match_kinds);
                 assert!(actual.insert(row.doc_id, row.match_kinds[0]).is_none());
                 let i = match row.match_kinds[0] {
                     ResultKind::Names => 0,
@@ -429,8 +442,9 @@ fn real_index_over_service_and_candidate_limits_has_exact_ownership_and_page_uni
                 .parse::<u64>()
                 .unwrap();
             assert!(seen.insert(id));
+            assert_lower_tiers(&row.match_kinds);
             assert_eq!(
-                row.match_kinds,
+                row.match_kinds[..1],
                 [if id <= 1201 {
                     ResultKind::Names
                 } else if id % 2 == 0 {
