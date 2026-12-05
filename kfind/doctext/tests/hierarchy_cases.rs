@@ -63,3 +63,39 @@ fn document_title_rule() {
     // 두 번째 문단은 제목이 되지 않는다.
     assert_eq!(md("제목\n둘째 짧은 줄\n")[1].0, 8);
 }
+
+/// MONGSPLIT4: 사용자 문서 유형(공문·보고서·계획서·회의 결과) 합성 문서 사례표를 TXT·HWP·HWPX 로 만들어 같은 위계인지.
+#[test]
+fn document_type_cases_in_every_format() {
+    let table = include_str!("data/hierarchy_docs.tsv");
+    let mut docs: Vec<(String, Vec<(u8, String)>)> = Vec::new();
+    for row in table.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        if let Some(name) = row.strip_prefix('@') {
+            docs.push((name.to_string(), Vec::new()));
+            continue;
+        }
+        let (lv, text) = row.split_once('\t').unwrap();
+        docs.last_mut().unwrap().1.push((lv.parse().unwrap(), text.split_whitespace().collect::<Vec<_>>().join(" ")));
+    }
+    assert!(docs.len() >= 4 && docs.iter().map(|d| d.1.len()).sum::<usize>() >= 70, "문서 {}개", docs.len());
+    let mut wrong = Vec::new();
+    for (name, want) in &docs {
+        let texts: Vec<&str> = want.iter().map(|w| w.1.as_str()).collect();
+        let txt = texts.join("\n").into_bytes();
+        let hwp = synth::hwp(&[texts.iter().map(|t| p(synth::SHAPE_BODY, t)).collect()], &Default::default());
+        let hwpx = common::hwpx(&[common::section(&texts.iter().map(|t| common::p(t)).collect::<String>())]);
+        for (fmt, bytes) in [(Format::Txt, txt), (Format::Hwp, hwp), (Format::Hwpx, hwpx)] {
+            let got = levels(fmt, bytes);
+            if got.len() != want.len() {
+                wrong.push(format!("{name} {fmt:?}: 문단 수 {} != {}", got.len(), want.len()));
+                continue;
+            }
+            for (g, w) in got.iter().zip(want) {
+                if g != w {
+                    wrong.push(format!("{name} {fmt:?}: {:?} 기대 {}, 실제 {}", w.1, w.0, g.0));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "틀린 문단 {}개:\n{}", wrong.len(), wrong.join("\n"));
+}
