@@ -74,7 +74,20 @@ struct Pending {
     roots: BTreeMap<usize, RootEvents>,
     first: Option<Instant>,
     last: Option<Instant>,
+    /// 마지막으로 묶음을 돌려준 때(앞 묶음 판단).
+    last_batch: Option<Instant>,
     closed: bool,
+}
+
+/// 쉬다가 온 첫 알림을 빨리 내보내는 창(`Watcher::wait_lead`).
+#[derive(Debug, Clone, Copy)]
+pub struct Lead {
+    /// 이만큼 조용하면 내보낸다.
+    pub quiet: Duration,
+    /// 첫 알림 뒤 늦어도 이만큼 지나면 내보낸다.
+    pub max: Duration,
+    /// 앞 묶음 뒤 이만큼 조용했어야 '쉬다가 온 첫 알림'으로 본다.
+    pub idle: Duration,
 }
 
 struct Command {
@@ -381,16 +394,30 @@ impl Watcher {
     /// 알림이 올 때까지 기다린다. `quiet` 동안 조용하거나 첫 알림 뒤 `max`가 지나면 묶음을 돌려준다.
     /// `deadline`이 지나면 빈 목록, `close` 뒤에는 None.
     pub fn wait(&self, quiet: Duration, max: Duration, deadline: Option<Instant>) -> Option<Vec<RootEvents>> {
+        self.wait_lead(None, quiet, max, deadline)
+    }
+
+    /// `wait` 에 '앞 묶음'을 더한 것(MONGSPLIT5): 앞 묶음을 돌려준 뒤 `lead.idle` 넘게 조용하다가 온 첫 알림은
+    /// `lead.quiet` 동안 조용하거나 `lead.max` 가 지나면 곧바로 돌려준다(새 파일 하나가 바로 검색에 나오게).
+    /// 그 뒤 `lead.idle` 안에 이어 오는 알림은 보통 창(`quiet`·`max`)으로 모은다(연속 저장·대량 복사는 그대로 묶음).
+    pub fn wait_lead(&self, lead: Option<Lead>, quiet: Duration, max: Duration, deadline: Option<Instant>) -> Option<Vec<RootEvents>> {
         let mut p = self.shared.pending.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if p.closed {
                 return None;
             }
             let now = Instant::now();
-            let ready = p.first.zip(p.last).map(|(f, l)| (l + quiet).min(f + max));
+            let leading = |f: Instant, last_batch: Option<Instant>| {
+                lead.filter(|l| last_batch.is_none_or(|b| f.saturating_duration_since(b) >= l.idle))
+            };
+            let ready = p.first.zip(p.last).map(|(f, l)| match leading(f, p.last_batch) {
+                Some(ld) => (l + ld.quiet).min(f + ld.max),
+                None => (l + quiet).min(f + max),
+            });
             if ready.is_some_and(|t| now >= t) {
                 p.first = None;
                 p.last = None;
+                p.last_batch = Some(now);
                 return Some(std::mem::take(&mut p.roots).into_values().collect());
             }
             if deadline.is_some_and(|d| now >= d) {
@@ -463,6 +490,47 @@ mod tests {
                 Added("홀로".into()),
             ]
         );
+    }
+
+    /// MONGSPLIT5: 쉬다가 온 첫 알림은 앞 묶음으로 곧바로(보통 창 300ms 를 기다리지 않음), 이어 오는 알림은 보통 창으로 묶는다.
+    #[test]
+    fn first_event_after_idle_is_delivered_early_and_bursts_still_coalesce() {
+        let t = tempfile::tempdir().unwrap();
+        let w = Watcher::new().unwrap();
+        let (_, ok) = w.add(&t.path().to_string_lossy());
+        ok.unwrap();
+        let lead = Some(Lead {
+            quiet: Duration::from_millis(10),
+            max: Duration::from_millis(50),
+            idle: Duration::from_secs(1),
+        });
+        let (quiet, max) = (Duration::from_millis(300), Duration::from_secs(1));
+        let started = Instant::now();
+        std::fs::write(t.path().join("첫파일.txt"), b"x").unwrap();
+        let first = w.wait_lead(lead, quiet, max, Some(Instant::now() + Duration::from_secs(5))).unwrap();
+        let took = started.elapsed();
+        assert!(first[0].events.contains(&Event::Added("첫파일.txt".into())), "{first:?}");
+        assert!(took < Duration::from_millis(200), "앞 묶음이 늦음: {took:?}");
+        // 곧이어 40ms 마다 10번 저장: 보통 창으로 묶여 두 묶음 이하.
+        let writer = std::thread::spawn({
+            let dir = t.path().to_path_buf();
+            move || {
+                for i in 0..10 {
+                    std::fs::write(dir.join(format!("연속{i}.txt")), b"x").unwrap();
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+            }
+        });
+        let mut batches = 0;
+        let mut seen = 0;
+        while seen < 10 {
+            let b = w.wait_lead(lead, quiet, max, Some(Instant::now() + Duration::from_secs(5))).unwrap();
+            assert!(!b.is_empty(), "알림이 오지 않음");
+            batches += 1;
+            seen += b.iter().flat_map(|r| &r.events).filter(|e| matches!(e, Event::Added(_))).count();
+        }
+        writer.join().unwrap();
+        assert!(batches <= 2, "연속 저장이 {batches}묶음으로 쪼개짐");
     }
 
     #[test]

@@ -15,7 +15,7 @@
 //! 원천 스레드는 `lifecycle`을 잡지 않는다(잡은 쪽이 그 스레드를 합류한다).
 use super::{NamesService, State, VolInfo};
 use kfind_names::ntfs::{FileMeta, Journal};
-use kfind_names::watch::{RootEvents, Watcher};
+use kfind_names::watch::{Lead, RootEvents, Watcher};
 use kfind_names::{Change, ChangeKind, LiveTree, Names, Op};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -27,6 +27,9 @@ use std::time::{Duration, Instant};
 /// 알림을 모으는 시간: 이만큼 조용하거나 첫 알림 뒤 `BATCH_MAX`가 지나면 반영한다.
 const BATCH_QUIET: Duration = Duration::from_millis(300);
 const BATCH_MAX: Duration = Duration::from_secs(1);
+/// MONGSPLIT5: 1초 넘게 조용하다가 온 첫 알림은 10ms 조용하면(늦어도 50ms) 곧바로 반영한다(새 파일 첫 반영 약 0.3초 →
+/// 수십 ms). 그 뒤 1초 안에 이어 오는 알림은 위의 보통 창으로 묶는다(연속 저장·대량 복사 모으기 그대로).
+const BATCH_LEAD: Lead = Lead { quiet: Duration::from_millis(10), max: Duration::from_millis(50), idle: BATCH_MAX };
 /// 한 번 쓰기 잠금으로 반영하는 변경 수(그 사이사이 질의가 지나간다).
 const OPS_PER_LOCK: usize = 4096;
 
@@ -368,6 +371,8 @@ impl NamesService {
             let Ok(mut g) = self.names.write() else { return };
             let Some(n) = g.as_mut() else { return };
             f(n);
+            // 늘리며 옮긴 배열의 옛 자리는 조용해진 뒤 돌려준다(MONGSPLIT5).
+            crate::memtrim::touch();
             n.delta_count() > 60_000 || n.delta_count() * 20 > n.len()
         };
         if need_compact {
@@ -378,6 +383,7 @@ impl NamesService {
             if let (Some(f), Ok(mut g)) = (fresh, self.names.write()) {
                 *g = Some(f);
             }
+            crate::memtrim::release_heap();
         }
     }
 
@@ -411,7 +417,7 @@ impl NamesService {
     /// 알림 묶음 하나(뿌리 하나) 처리.
     pub(super) fn on_batch(&self, r: &mut WatchRoot, batch: RootEvents, stop: &AtomicBool) {
         if !batch.overflow {
-            let applied = r.tree.apply(&batch.events, stop);
+            let applied = r.tree.apply(&self.names, &batch.events, stop);
             if !stop.load(Ordering::SeqCst) {
                 self.apply_ops(r.vol, &applied.ops);
             }
@@ -452,7 +458,7 @@ impl NamesService {
         }
         if r.rescan_due.is_some_and(|t| Instant::now() >= t) {
             r.rescan_due = None;
-            let ops = r.tree.resync(stop);
+            let ops = r.tree.resync(&self.names, stop);
             if stop.load(Ordering::SeqCst) {
                 return;
             }
@@ -473,7 +479,7 @@ impl NamesService {
     fn watch_loop(&self, watcher: &Watcher, mut roots: Vec<WatchRoot>, stop: &AtomicBool) {
         while !stop.load(Ordering::SeqCst) {
             let deadline = roots.iter().flat_map(|r| [r.rescan_due, r.retry_due]).flatten().min();
-            let Some(batches) = watcher.wait(BATCH_QUIET, BATCH_MAX, deadline) else {
+            let Some(batches) = watcher.wait_lead(Some(BATCH_LEAD), BATCH_QUIET, BATCH_MAX, deadline) else {
                 break;
             };
             for batch in batches {

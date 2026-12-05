@@ -110,7 +110,10 @@ struct Report {
     rows: Vec<(&'static str, u64, f64, f64)>,
     new_file_ms: Vec<f64>,
     mem_indexed: Option<(f64, f64)>,
+    mem_queried: Option<(f64, f64)>,
     mem_after: Option<(f64, f64)>,
+    /// 질의·반영 뒤 3초 쉰 다음(MONGSPLIT5).
+    mem_idle: Option<(f64, f64)>,
 }
 
 fn main() {
@@ -209,6 +212,7 @@ fn run_everything(src: &Path, work: &Path, tree: &Path, instance: &str, reps: us
             rep.rows.push((q, total, p50(&mut t1), p50(&mut t100)));
         }
     }
+    rep.mem_queried = ev::memory(g.pid());
     for k in 0..3 {
         let name = format!("반영시험e{k}x{}", std::process::id());
         g.ceiling += 1;
@@ -223,6 +227,8 @@ fn run_everything(src: &Path, work: &Path, tree: &Path, instance: &str, reps: us
         }
     }
     rep.mem_after = ev::memory(g.pid());
+    std::thread::sleep(Duration::from_secs(3));
+    rep.mem_idle = ev::memory(g.pid());
     // 마지막 확인: 전체 목록 경로 검사(경로는 검사 뒤에도 표시하지 않음).
     let all = g.query("", u32::MAX)?.ok_or(ev::Stop::Timeout)?;
     println!("everything final: total={} received={} checked={} (모두 합성 폴더 아래, 범위 밖 0)", all.total, all.received, all.paths.len());
@@ -272,6 +278,7 @@ fn run_mongdang(work: &Path, tree: &Path, index_exe: &Path, items: u32, reps: us
             rep.rows.push((q, total, p50(&mut t1), p50(&mut t100)));
         }
     }
+    rep.mem_queried = ev::memory(svc.0.id());
     for k in 0..3 {
         let name = format!("반영시험m{k}x{}", std::process::id());
         let t0 = Instant::now();
@@ -281,6 +288,8 @@ fn run_mongdang(work: &Path, tree: &Path, index_exe: &Path, items: u32, reps: us
         }
     }
     rep.mem_after = ev::memory(svc.0.id());
+    std::thread::sleep(Duration::from_secs(3));
+    rep.mem_idle = ev::memory(svc.0.id());
     rep
 }
 
@@ -296,6 +305,8 @@ fn print_table(items: u32, md: Option<&Report>, ev: Option<&Report>) {
     out.push(format!("| 새 파일 반영(3회) | {} | {} |", col(md, &|r| fmt(&r.new_file_ms)), col(ev, &|r| fmt(&r.new_file_ms))));
     let mf = |m: Option<(f64, f64)>| m.map_or(String::new(), |(ws, p)| format!("작업 집합 {ws:.1}MB · 전용 {p:.1}MB"));
     out.push(format!("| 메모리(색인 직후) | {} | {} |", col(md, &|r| mf(r.mem_indexed)), col(ev, &|r| mf(r.mem_indexed))));
+    out.push(format!("| 메모리(질의 뒤) | {} | {} |", col(md, &|r| mf(r.mem_queried)), col(ev, &|r| mf(r.mem_queried))));
     out.push(format!("| 메모리(질의·반영 뒤) | {} | {} |", col(md, &|r| mf(r.mem_after)), col(ev, &|r| mf(r.mem_after))));
+    out.push(format!("| 메모리(질의·반영 뒤 3초 쉼) | {} | {} |", col(md, &|r| mf(r.mem_idle)), col(ev, &|r| mf(r.mem_idle))));
     println!("{}", out.join("\n"));
 }

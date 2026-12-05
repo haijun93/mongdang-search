@@ -254,6 +254,8 @@ impl NamesService {
                     info.refreshing = false;
                     info.last_error = None;
                 }
+                // 만들기 임시 배열·옛 색인이 남긴 빈 힙을 돌려준다(MONGSPLIT5).
+                crate::memtrim::release_heap();
                 self.start_sources(epoch, journals, watcher, trees, meta_vols);
                 if !lost.is_empty() {
                     self.report_failure(epoch, format!("usn journal unavailable: {}", lost.join(", ")));
@@ -474,6 +476,8 @@ impl NamesService {
             s.search_groups(&v, names.generation(), &q, &opts).map_err(|e| e.to_string())?
         };
         let search_ms = started.elapsed().as_secs_f64() * 1000.0;
+        // 질의 임시 배열이 남긴 빈 힙은 조용해진 뒤 돌려준다(MONGSPLIT5).
+        crate::memtrim::touch();
         let items: Vec<Value> = hits(&v, &r.top).into_iter().map(|h| json!({"name":h.name,"dir":h.dir,"is_dir":h.is_dir,"size":h.size,"mtime":h.mtime})).collect();
         Ok(json!({
             "generation": names.generation(), "total": r.total, "items": items, "narrowed": r.narrowed,

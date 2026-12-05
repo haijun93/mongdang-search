@@ -1288,21 +1288,13 @@ impl Worker {
 /// 힙의 빈 덩어리를 돌려주고 작업 집합을 줄인다(쉴 때 한 번). MONGSPLIT4: 힙에 '자원 최적화'(Windows 8.1+)를 요청해
 /// 빈 페이지의 커밋을 풀게 한다(전용 메모리 줄이기, 실패해도 무시).
 fn trim_memory() {
-    use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact, HeapOptimizeResources, HeapSetInformation};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
-    #[repr(C)]
-    struct OptimizeInfo {
-        version: u32,
-        flags: u32,
-    }
+    crate::memtrim::release_heap();
     unsafe {
-        let heap = GetProcessHeap();
-        HeapCompact(heap, 0);
-        let mut info = OptimizeInfo { version: 1, flags: 0 };
-        HeapSetInformation(heap, HeapOptimizeResources, &mut info as *mut _ as *mut _, std::mem::size_of::<OptimizeInfo>());
         SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
+
 
 /// 뿌리 기준 상대 경로에 무시할 폴더·파일 이름이 있는가.
 fn rel_ignored(rel: &str) -> bool {
