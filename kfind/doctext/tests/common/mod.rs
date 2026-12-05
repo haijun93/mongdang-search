@@ -158,3 +158,85 @@ pub fn pptx() -> Vec<u8> {
     // 슬라이드 순서는 이름의 번호 순(10 이 2 뒤).
     zip_of(&[("ppt/slides/slide10.xml", s2.as_bytes()), ("ppt/slides/slide2.xml", s1.as_bytes())])
 }
+
+// ---- MONGSPLIT5: RTF·ODT·HTML·EPUB 합성 문서 ----
+
+/// RTF 글 조각: ASCII 는 그대로, 그 밖 글자는 `\uN?`(대체 글자 `?` 하나), `\`·`{`·`}` 는 이스케이프.
+pub fn rtf_text(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '\\' | '{' | '}' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if c.is_ascii() => out.push(c),
+            c => {
+                let mut units = [0u16; 2];
+                for u in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{}?", *u as i16));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 문단마다 `\pard … \par` 인 RTF.
+pub fn rtf_paras(texts: &[&str]) -> Vec<u8> {
+    let body: String = texts.iter().map(|t| format!("\\pard {}\\par\n", rtf_text(t))).collect();
+    format!("{{\\rtf1\\ansi\\ansicpg949\\deff0{{\\fonttbl{{\\f0\\fcharset129 Batang;}}}}\n{body}}}").into_bytes()
+}
+
+pub const ODT_NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0""#;
+
+/// `office:text` 안 XML 로 ODT 를 만든다(mimetype·manifest 포함, `manifest_extra` 는 manifest 에 더할 줄).
+pub fn odt(body: &str, manifest_extra: &str) -> Vec<u8> {
+    let content = format!(r#"<?xml version="1.0" encoding="UTF-8"?><office:document-content {ODT_NS}><office:body><office:text>{body}</office:text></office:body></office:document-content>"#);
+    let manifest = format!(r#"<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml">{manifest_extra}</manifest:file-entry></manifest:manifest>"#);
+    zip_of(&[
+        ("mimetype", b"application/vnd.oasis.opendocument.text"),
+        ("META-INF/manifest.xml", manifest.as_bytes()),
+        ("content.xml", content.as_bytes()),
+    ])
+}
+
+pub fn odt_p(text: &str) -> String {
+    format!("<text:p>{}</text:p>", text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"))
+}
+
+/// HTML 문단 목록(`<p>` 하나씩, 제목 태그 없음).
+pub fn html_paras(texts: &[&str]) -> Vec<u8> {
+    let body: String = texts.iter().map(|t| format!("<p>{}</p>\n", t.replace('&', "&amp;").replace('<', "&lt;"))).collect();
+    format!("<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>\n{body}</body></html>").into_bytes()
+}
+
+/// EPUB: `title`(없으면 dc:title 없음), 장 XHTML 본문 목록(읽기 순서). 매니페스트는 거꾸로 적어 순서는 spine 이 정함을 시험.
+pub fn epub(title: Option<&str>, chapters: &[&str], extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let container = r#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+    let items: String = (0..chapters.len()).rev().map(|i| format!(r#"<item id="c{i}" href="Text/ch%20{i}.xhtml" media-type="application/xhtml+xml"/>"#)).collect();
+    let spine: String = (0..chapters.len()).map(|i| format!(r#"<itemref idref="c{i}"/>"#)).collect();
+    let dc = title.map_or(String::new(), |t| format!("<dc:title>{t}</dc:title>"));
+    let opf = format!(r#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">{dc}</metadata><manifest>{items}<item id="css" href="style.css" media-type="text/css"/></manifest><spine>{spine}</spine></package>"#);
+    let docs: Vec<(String, String)> = chapters
+        .iter()
+        .enumerate()
+        .map(|(i, body)| {
+            (
+                format!("OEBPS/Text/ch {i}.xhtml"),
+                format!(r#"<?xml version="1.0" encoding="utf-8"?><!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><title>장 제목 {i}</title></head><body>{body}</body></html>"#),
+            )
+        })
+        .collect();
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", container.as_bytes()),
+        ("OEBPS/content.opf", opf.as_bytes()),
+        ("OEBPS/style.css", b"p { margin: 0 }"),
+    ];
+    for (n, d) in &docs {
+        entries.push((n.as_str(), d.as_bytes()));
+    }
+    entries.extend_from_slice(extra);
+    zip_of(&entries)
+}

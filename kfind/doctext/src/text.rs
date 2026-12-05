@@ -87,6 +87,37 @@ fn cp949(_: &[u8]) -> Option<String> {
     None
 }
 
+/// MONGSPLIT5: 코드 페이지 `cp`(RTF `\ansicpg`·글꼴 문자 집합)의 바이트를 푼다. 맞지 않는 바이트는 대체 글자.
+/// Windows 가 아니거나 변환할 수 없으면 ASCII 만 남긴다.
+#[cfg(windows)]
+pub(crate) fn decode_codepage(cp: u32, bytes: &[u8]) -> String {
+    use windows_sys::Win32::Globalization::MultiByteToWideChar;
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if bytes.is_ascii() || bytes.len() > i32::MAX as usize {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let cp = if cp == 0 { 1252 } else { cp };
+    unsafe {
+        let n = MultiByteToWideChar(cp, 0, bytes.as_ptr(), bytes.len() as i32, std::ptr::null_mut(), 0);
+        if n > 0 {
+            let mut wide = vec![0u16; n as usize];
+            let m = MultiByteToWideChar(cp, 0, bytes.as_ptr(), bytes.len() as i32, wide.as_mut_ptr(), n);
+            if m > 0 {
+                wide.truncate(m as usize);
+                return String::from_utf16_lossy(&wide);
+            }
+        }
+    }
+    bytes.iter().filter(|b| b.is_ascii()).map(|&b| char::from(b)).collect()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn decode_codepage(_cp: u32, bytes: &[u8]) -> String {
+    bytes.iter().filter(|b| b.is_ascii()).map(|&b| char::from(b)).collect()
+}
+
 /// CP949 로 풀되 맞지 않는 바이트는 버린다(PDF 한국어 EUC 글꼴).
 pub(crate) fn cp949_lossy(bytes: &[u8]) -> String {
     cp949(bytes).unwrap_or_else(|| {

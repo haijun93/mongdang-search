@@ -347,6 +347,11 @@ pub fn extension_label(name: &str) -> &'static str {
         "ppt" | "pptx" => "PPT",
         "md" => "MD",
         "txt" => "TXT",
+        // MONGSPLIT5: 본문을 읽는 새 형식.
+        "rtf" => "RTF",
+        "odt" | "ott" => "ODT",
+        "html" | "htm" | "xhtml" => "HTML",
+        "epub" => "EPUB",
         _ => "FILE",
     }
 }
@@ -2782,6 +2787,10 @@ mod tests {
             ("a.ppt", "PPT"),
             ("a.md", "MD"),
             ("a.txt", "TXT"),
+            ("a.rtf", "RTF"),
+            ("a.odt", "ODT"),
+            ("a.htm", "HTML"),
+            ("a.epub", "EPUB"),
         ] {
             assert_eq!(extension_label(path), label);
         }

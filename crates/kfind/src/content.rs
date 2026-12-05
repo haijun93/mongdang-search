@@ -1075,7 +1075,7 @@ impl Worker {
             return None;
         }
         self.limits.time = Duration::from_millis(self.content.doc_time_ms.load(Ordering::Relaxed));
-        let result = if matches!(format, Format::Txt | Format::Md | Format::Csv) && st.size > MAX_TEXT_FILE {
+        let result = if format.whole_text() && st.size > MAX_TEXT_FILE {
             Err(DocError::TooLarge("글 파일 크기"))
         } else if format.binary() {
             self.extract_binary(path)

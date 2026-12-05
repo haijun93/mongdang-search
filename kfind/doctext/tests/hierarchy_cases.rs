@@ -64,7 +64,8 @@ fn document_title_rule() {
     assert_eq!(md("제목\n둘째 짧은 줄\n")[1].0, 8);
 }
 
-/// MONGSPLIT4: 사용자 문서 유형(공문·보고서·계획서·회의 결과) 합성 문서 사례표를 TXT·HWP·HWPX 로 만들어 같은 위계인지.
+/// MONGSPLIT4: 사용자 문서 유형(공문·보고서·계획서·회의 결과) 합성 문서 사례표를 TXT·HWP·HWPX(MONGSPLIT5: + RTF·ODT·HTML·EPUB)
+/// 로 만들어 같은 위계인지.
 #[test]
 fn document_type_cases_in_every_format() {
     let table = include_str!("data/hierarchy_docs.tsv");
@@ -84,7 +85,21 @@ fn document_type_cases_in_every_format() {
         let txt = texts.join("\n").into_bytes();
         let hwp = synth::hwp(&[texts.iter().map(|t| p(synth::SHAPE_BODY, t)).collect()], &Default::default());
         let hwpx = common::hwpx(&[common::section(&texts.iter().map(|t| common::p(t)).collect::<String>())]);
-        for (fmt, bytes) in [(Format::Txt, txt), (Format::Hwp, hwp), (Format::Hwpx, hwpx)] {
+        // MONGSPLIT5: RTF·ODT·HTML·EPUB 도 같은 위계여야 한다(문단 모양·스타일 없이 글 첫머리 규칙과 제목 규칙만).
+        let rtf = common::rtf_paras(&texts);
+        let odt = common::odt(&texts.iter().map(|t| common::odt_p(t)).collect::<String>(), "");
+        let html = common::html_paras(&texts);
+        let body: String = texts.iter().map(|t| format!("<p>{}</p>", t.replace('&', "&amp;").replace('<', "&lt;"))).collect();
+        let epub = common::epub(None, &[&body], &[]);
+        for (fmt, bytes) in [
+            (Format::Txt, txt),
+            (Format::Hwp, hwp),
+            (Format::Hwpx, hwpx),
+            (Format::Rtf, rtf),
+            (Format::Odt, odt),
+            (Format::Html, html),
+            (Format::Epub, epub),
+        ] {
             let got = levels(fmt, bytes);
             if got.len() != want.len() {
                 wrong.push(format!("{name} {fmt:?}: 문단 수 {} != {}", got.len(), want.len()));

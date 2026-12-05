@@ -135,7 +135,8 @@ fn format_selection_knows_hwp_and_pdf() {
     assert_eq!(Format::from_path(Path::new("a.HWP")), Some(Format::Hwp));
     assert_eq!(Format::from_path(Path::new("b.Pdf")), Some(Format::Pdf));
     assert!(Format::Hwp.binary() && Format::Pdf.binary() && !Format::Hwpx.binary());
-    assert_eq!(Format::ALL.len(), 9);
+    // MONGSPLIT5: RTF·ODT·HTML·EPUB 추가(이번 범위가 바꾼 사양).
+    assert_eq!(Format::ALL.len(), 13);
     assert_eq!(Format::from_path(Path::new("c.CSV")), Some(Format::Csv));
     assert_eq!(Format::from_path(Path::new("d.tsv")), Some(Format::Csv));
 }

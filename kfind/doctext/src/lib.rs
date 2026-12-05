@@ -1,4 +1,5 @@
-//! 문서 본문·위계 추출(MONGSPLIT1 D 최소 구현: HWPX → MONGSPLIT2: DOCX·XLSX·PPTX·TXT·MD, 안전한 zip·XML).
+//! 문서 본문·위계 추출(MONGSPLIT1 D 최소 구현: HWPX → MONGSPLIT2: DOCX·XLSX·PPTX·TXT·MD, 안전한 zip·XML →
+//! MONGSPLIT3 HWP·PDF → MONGSPLIT4 CSV → MONGSPLIT5 RTF·ODT·HTML·EPUB).
 //!
 //! 원본 앱은 Python 으로 문서에서 문단과 위계를 뽑아 색인 서비스에 `ingest`(문단 `[{p, lv, t}]`)로 보낸다.
 //! 몽땅검색은 원본 없이 같은 꼴의 문단을 Rust 로 직접 만든다. 이 크레이트는 문서 형식별 추출기와
@@ -35,10 +36,14 @@ mod build;
 mod cfb;
 pub mod child;
 mod csv;
+mod epub;
+mod html;
 mod hwp;
 mod hwpx;
+mod odt;
 mod ooxml;
 mod pdf;
+mod rtf;
 pub mod synth;
 mod text;
 mod xml;
@@ -101,6 +106,14 @@ pub enum Format {
     Md,
     /// CSV·TSV(MONGSPLIT4).
     Csv,
+    /// MONGSPLIT5: RTF(서식 있는 글).
+    Rtf,
+    /// MONGSPLIT5: ODT(OpenDocument 글).
+    Odt,
+    /// MONGSPLIT5: HTML(`.html`·`.htm`).
+    Html,
+    /// MONGSPLIT5: EPUB(전자책).
+    Epub,
 }
 
 impl Format {
@@ -117,6 +130,10 @@ impl Format {
             "txt" => Format::Txt,
             "md" | "markdown" => Format::Md,
             "csv" | "tsv" => Format::Csv,
+            "rtf" => Format::Rtf,
+            "odt" | "ott" => Format::Odt,
+            "html" | "htm" | "xhtml" => Format::Html,
+            "epub" => Format::Epub,
             _ => return None,
         })
     }
@@ -127,8 +144,26 @@ impl Format {
     }
 
     /// 모든 형식(상태 응답·설정 화면용).
-    pub const ALL: [Format; 9] =
-        [Format::Hwpx, Format::Hwp, Format::Docx, Format::Xlsx, Format::Pptx, Format::Pdf, Format::Txt, Format::Md, Format::Csv];
+    pub const ALL: [Format; 13] = [
+        Format::Hwpx,
+        Format::Hwp,
+        Format::Docx,
+        Format::Xlsx,
+        Format::Pptx,
+        Format::Pdf,
+        Format::Txt,
+        Format::Md,
+        Format::Csv,
+        Format::Rtf,
+        Format::Odt,
+        Format::Html,
+        Format::Epub,
+    ];
+
+    /// MONGSPLIT5: 파일 전체를 메모리에 읽는 글 형식(색인 서비스의 글 파일 크기 상한을 받는다).
+    pub fn whole_text(self) -> bool {
+        matches!(self, Format::Txt | Format::Md | Format::Csv | Format::Rtf | Format::Html)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -141,6 +176,10 @@ impl Format {
             Format::Txt => "txt",
             Format::Md => "md",
             Format::Csv => "csv",
+            Format::Rtf => "rtf",
+            Format::Odt => "odt",
+            Format::Html => "html",
+            Format::Epub => "epub",
         }
     }
 }
@@ -347,6 +386,10 @@ pub fn extract<R: Read + Seek>(format: Format, reader: R, limits: &Limits) -> Re
         Format::Txt => text::extract(reader, limits, false),
         Format::Md => text::extract(reader, limits, true),
         Format::Csv => csv::extract(reader, limits),
+        Format::Rtf => rtf::extract(reader, limits, deadline),
+        Format::Odt => odt::extract(reader, limits, deadline),
+        Format::Html => html::extract(reader, limits, deadline),
+        Format::Epub => epub::extract(reader, limits, deadline),
     }
 }
 

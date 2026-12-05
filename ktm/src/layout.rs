@@ -794,7 +794,9 @@ pub fn extension_tag(name: &str) -> &'static str {
     match ext.as_str() {
         "hwp" | "hwpx" => "HWP",
         "pdf" => "PDF",
-        "doc" | "docx" => "DOC",
+        "doc" | "docx" | "rtf" | "odt" | "ott" => "DOC",
+        "html" | "htm" | "xhtml" => "HTML",
+        "epub" => "EPUB",
         "txt" => "TXT",
         "xls" | "xlsx" | "csv" => "XLS",
         "ppt" | "pptx" => "PPT",

@@ -28,7 +28,7 @@
 ## 2. 정하는 차례(앞의 것이 이김)
 
 1. **표 칸·컨트롤 안 문단은 늘 8.** HWPX `hp:tbl` 안, HWP 수준 1 이상 문단(표·글상자·머리말 등 컨트롤 안), DOCX `w:tbl` 안,
-   PPTX 표, XLSX 모든 행.
+   PPTX 표, XLSX 모든 행, (MONGSPLIT5) RTF `\intbl`·`\cell`, ODT `table:table-cell` 안, HTML·EPUB `<table>` 안.
 2. **문서 구조가 정한 위계.**
    - HWPX: `Contents/header.xml` 문단 모양 `hh:heading type="OUTLINE" level=n` → `outline_level(n)`(개요 1 → 1, 개요 2 → 2,
      개요 3 이하 → 3).
@@ -38,6 +38,12 @@
    - PPTX: 첫 슬라이드 표지 제목 → 0, 슬라이드 제목 → 1, 부제 → 8, 나머지는 글 첫머리 규칙(제목 규칙 없음).
    - XLSX: 시트 이름 → 1.
    - MD: `#` 제목(문서 첫 `#` → 0, `#` → 1, `##` → 2, `###` 이하 → 3), 코드 울타리 안 → 8.
+   - (MONGSPLIT5) RTF: 스타일 `Title`·`제목` → 0, 스타일 이름 `heading N`·`제목 N`·`개요 N`, 스타일·문단의 `\outlinelvlN`
+     → `outline_level`.
+   - (MONGSPLIT5) ODT: `text:h` 의 `text:outline-level` N → `outline_level(N-1)`, 스타일 이름 `Title` → 0.
+   - (MONGSPLIT5) HTML: `<title>` → 0, `h1` → 1(문서 제목이 없고 첫 문단이면 0), `h2` → 2, `h3`~`h6` → 3, `li` 는 글 첫머리
+     규칙만(제목 규칙 없음).
+   - (MONGSPLIT5) EPUB: 꾸러미 문서의 `dc:title` → 0(맨 앞에 한 번), 장 안 `h1`~`h6` 은 HTML 과 같다. 장 안 `<title>` 은 내지 않는다.
 3. **글 첫머리 규칙**(`level_of`, §3). PDF 는 이 규칙이 8 일 때만 글자 크기 순위(§4)를 쓴다.
 4. **문서 제목 규칙**: 표 밖 첫 문단이 위에서 8 로 남고 100자 이하이면 0(PDF 는 §4).
 
@@ -79,6 +85,17 @@ TXT·HWP·HWPX 로 만들어 셋 다 같은 위계인지 본다(`hierarchy_cases
 
 알려진 한계: 공문에서 `붙임` 다음 줄을 들여 쓴 `2. 대상지 위치도 1부.` 꼴은 글만으로는 붙임 목록인지 절인지 알 수 없어 절(2)로
 본다(사례표에는 붙임을 한 줄로 썼다).
+
+MONGSPLIT5: 같은 사례표를 RTF·ODT·HTML·EPUB 로도 만들어(스타일·제목 태그 없이 문단만) 일곱 형식이 모두 같은 위계인지 본다.
+
+## 4-2. 위치 표시(MONGSPLIT5 형식)
+
+| 형식 | 위치 | 근거 |
+|---|---|---|
+| RTF | `N쪽` | `\page`(쪽 나누기)가 하나라도 있을 때만. 없으면 문단 번호(쪽을 지어내지 않음 — HWP 와 같은 원칙) |
+| ODT | `N쪽` | 저장할 때 적힌 `text:soft-page-break` 가 하나라도 있을 때만. 문단이 두 쪽에 걸치면 시작 쪽 |
+| HTML | 없음(문단 번호) | 쪽 개념이 없다 |
+| EPUB | `N장` | 읽기 순서(spine)의 장 번호(1부터) |
 
 ## 5. 원본과의 대조(남은 일)
 
