@@ -1,6 +1,6 @@
 # 몽땅검색 구조와 본문·위계 색인 설계
 
-작성: MONGSPLIT1(2026-12-04), 갱신: MONGSPLIT2(2026-12-05, 본문 일꾼·실시간·독립 이름). 원칙(README 첫 부분)을 모든 결정의 기준으로 삼는다:
+작성: MONGSPLIT1(2026-12-04), 갱신: MONGSPLIT2(2026-12-05, 본문 일꾼·실시간·독립 이름), MONGSPLIT3(2026-12-05, HWP·PDF·자식 추출·설정 화면·메모리). 원칙(README 첫 부분)을 모든 결정의 기준으로 삼는다:
 ① Rust·최고 속도 ② 최저 리소스 ③ Everything 보다 우수 ④ 파일명·폴더명·본문·위계를 한 번에 실시간 ⑤ 독립 실행(원본 연동은 선택).
 
 ## 1. 프로세스와 크레이트
@@ -82,8 +82,8 @@
 |---|---|---|---|---|
 | 1 | HWPX | zip + OWPML XML(`Contents/section*.xml` 의 `hp:p`/`hp:t`, 표 `hp:tbl`), 위계는 `header.xml` 개요 수준 | `zip`(MIT), `quick-xml`(MIT) | **2단계 완료** |
 | 2 | DOCX | zip + `word/document.xml` 의 `w:p`/`w:t`, 위계는 `w:pStyle`(Title·제목 N·`styles.xml` 개요 수준)·`w:outlineLvl` | 같음 | **2단계 완료** |
-| 3 | HWP 5.0 | OLE 복합 문서 → `BodyText/Section{N}` 스트림(raw deflate) → 레코드(`HWPTAG_PARA_TEXT`, UTF-16LE·제어 문자) | `cfb`(MIT), `flate2`(MIT/Apache-2.0) + 자체 레코드 해석(한컴 공개 '한글 문서 파일 형식 5.0' 문서 기준) | 3단계 |
-| 4 | PDF | 쪽별 글 추출(ToUnicode CMap), 위계는 글자 크기·굵기로 추정 | `lopdf`(MIT), `pdf-extract`(MIT) | 3단계 |
+| 3 | HWP 5.0 | OLE 복합 문서 → `BodyText/Section{N}` 스트림(raw deflate) → 레코드(`HWPTAG_PARA_TEXT`, UTF-16LE·제어 문자) | 자체 OLE 읽기(`cfb.rs`) + `flate2` + 자체 레코드 해석 | **3단계 완료**(§4.7) |
+| 4 | PDF | 쪽별 글 추출(ToUnicode CMap), 위계는 글자 크기 순위 | 자체 해석기(`pdf.rs`) + `flate2`·`memchr` | **3단계 완료**(§4.7) |
 | 5 | TXT·MD(CSV 는 아직) | 인코딩 판정(UTF-8·UTF-16 BOM·CP949), MD 는 `#` 제목 → 위계 | 표준 라이브러리 + CP949 는 Windows `MultiByteToWideChar(949)`(`windows-sys` MIT/Apache-2.0, `encoding_rs` 를 쓰지 않음) | **2단계 완료** |
 | 6 | XLSX·PPTX | zip + `sharedStrings`·시트(행마다 문단, 위치 `시트 N행`) / `ppt/slides/slide*.xml` 의 `a:t`(제목 자리 → 위계 0·1, 위치 `슬라이드 N`) | `zip`, `quick-xml` | **2단계 완료**(앞당김) |
 
@@ -191,8 +191,8 @@ kfind 의 위계 코드는 이 값을 **쓰기만** 한다(`Order::Hierarchy`: �
 |---|---|---|
 | 1(완료) | 독립 빌드·식별자·연동 분리, HWPX 최소 추출, 설계 | 이 문서, 시험 통과 |
 | 2(완료, MONGSPLIT2) | 서비스 안 본문 일꾼(감시·증분·즉시 반영·잠김·온라인 전용), HWPX 개요 위계, DOCX, TXT·MD, XLSX·PPTX(위치 포함), 안전한 zip·XML | 저장 → 검색 0.40초(3만), 유휴 CPU 0% — **달성**. 원본 규칙 대조 시험은 남음 |
-| 3 | HWP 5.0(OLE), PDF(§4.6), 원본 규칙 대조, CSV | 합성 HWP·PDF 대조 표 |
-| 4 | 쪽 위치(HWP·PDF), 앱 설정 화면에서 본문 등록 폴더 고르기 | 위치 배지 |
+| 3(완료, MONGSPLIT3) | HWP 5.0(OLE), PDF, 자식 추출, 설정 화면, 메모리, 위계 사례표 | 합성 HWP·PDF 시험, 쉴 때 전용 11MB·쉰 뒤 첫 저장 0.4초 — **달성**. 원본 규칙 대조·CSV 는 남음 |
+| 4 | 원본 규칙 대조, CSV, HWP 쪽 위치, Everything 실측 비교 | MONGSPLIT3 결과 §6 |
 
 ### 4.6 3단계 설계 갱신: HWP 5.0·PDF(MONGSPLIT2 에서 설계만)
 
@@ -216,6 +216,34 @@ HWPX·OOXML 도 같은 경로를 쓸 수 있게 하되, 첫 단계는 HWP·PDF �
   (Apache-2.0 OR MIT 이나 데이터 일부 BSD-3-Clause)가 들어오면 판단 필요 → `lopdf` 기능을 줄이거나 직접 CMap 해석.
 - **시험**: 합성 HWP(레코드를 직접 써서 만든 최소 문서)·합성 PDF(손으로 쓴 최소 PDF 바이트)로 문단·위계·위치, 그리고 악성
   입력(레코드 크기 거짓말, 순환 참조, Flate 폭탄, 개체 수 폭탄)을 2단계와 같은 꼴로 시험한다.
+
+### 4.7 3단계 구현(MONGSPLIT3)
+
+- **외부 크레이트를 더하지 않았다.** 설계 후보 `cfb`·`lopdf`·`pdf-extract` 대신 OLE·PDF 해석기를 직접 두었다: `lopdf` 는
+  `encoding_rs`(데이터 일부 BSD-3-Clause)·`nom` 등을 끌어오고, 직접 읽으면 모든 길이·사슬·깊이를 우리 상한으로 자를 수
+  있다. 새 의존성은 이미 작업공간에 있던 `memchr`(Unlicense/MIT) 하나(`kfind-doctext` 에 추가).
+- **HWP 5.0**(`kfind/doctext/src/cfb.rs`·`hwp.rs`): OLE 머리·DIFAT·FAT·미니 FAT·디렉터리 트리(순환·깊이·섹터 번호 검사),
+  `FileHeader` 속성(압축·암호 → `encrypted`·배포용 → `distribution`), 판 5 가 아니면 `unsupported`, `DocInfo` 문단 모양 개요
+  수준, 구역 레코드(크기 거짓말 → `broken`), 풀린 양 상한. 수준 1 이상 문단(표·컨트롤 안)은 8.
+- **PDF**(`pdf.rs`): §4.6 그대로(개체 훑기·ObjStm·쪽 트리·ToUnicode·UCS2·CP949·Tj/TJ·양식 XObject·인라인 그림 건너뛰기),
+  글자 없는 PDF 는 `image_only`, `/Encrypt` 는 `encrypted`. 위계 규칙은 `docs/HIERARCHY_RULES.md` §4.
+- **자식 프로세스 추출**(`kfind/doctext/src/child.rs`): 색인 서비스는 HWP·PDF 를 `mongdang-index.exe --extract` 자식에서
+  읽는다. 자식은 스스로 무결성 수준을 낮음으로 내리고, 부모는 작업 개체(프로세스 메모리 256MB, 프로세스 1개,
+  `KILL_ON_JOB_CLOSE`, 처리 안 된 예외 즉시 끝냄)에 넣는다. 응답은 문서 시간 상한 + 3초 기다리고 넘으면 끝낸다(`timeout`).
+  패닉은 자식 안에서 잡아 `crashed`, 자식이 죽으면 표준 오류의 메모리 할당 실패 알림·작업 개체 최고 사용량으로
+  `too_large`(메모리) 또는 `crashed` 로 그 문서만 건너뛰고 다음 문서에서 새 자식을 띄운다. 쉴 때(마지막 쓰기 5초 뒤) 자식을
+  끝낸다. CPU 시간 상한은 작업 개체 대신 문서별 시간 상한으로 둔다(자식을 여러 문서에 다시 쓰므로 누적 CPU 상한이 맞지 않음).
+  앱의 원문 발췌도 HWP·PDF 는 같은 폴더의 `mongdang-index.exe` 를 자식으로 띄워 읽는다(없으면 발췌 없음).
+- **본문 색인 설정**(`crates/kfind/src/content.rs`·`pipe.rs`, 파이프): `content_pause {paused}`(일시정지: 즉시 반영·밀린 작업
+  모두 멈추고 알림은 모아 둠), `content_battery {mode}`(`live_only` 기본 = 저장한 파일 하나의 즉시 반영은 계속·밀린 작업만
+  멈춤, `pause_all`, `ignore`), `content_rebuild {}`(색인을 비우고 다시 훑기). `content_status` 에 `root_info`(폴더별 문서 수·
+  건너뜀 수·마지막 갱신)·`pause_reason`·추출 자식 통계. 설정은 사용자 색인 폴더의 `content_settings.json`.
+- **설정 화면**(`ktm/src/content_ui.rs`, 설정 창 5번째 탭 '본문 색인'): 상태(누르면 새로 고침)·일시정지·배터리 모드·폴더
+  추가(폴더 고르기)·전체 다시 만들기(확인 창), 등록 폴더마다 문서 수·건너뜀·마지막 갱신과 [빼기], 건너뛴 문서와 쉬운 이유.
+  탭을 열 때와 누른 뒤에만 파이프로 상태를 받는다(쉴 때 CPU 0%). 캡처 장면 `30_content_index`(96·144dpi·고대비).
+- **메모리**: 쓰기 쪽 `Writer::open_deferred`(주제표를 저장할 때까지 읽지 않고 바뀜을 모아 적용), 읽는 쪽 주제표는 주제
+  기능을 처음 쓸 때 읽음, 문서 표의 문장 위치를 곁 파일 `docspans.<세대>.bin` 으로(§ `doctable.rs`), 쉴 때 문서 표도 놓음.
+  주제표 자체를 메모리 매핑 형식으로 바꾸지는 않았다(늦게 읽기로 목표를 넘어 4단계로 미룸).
 
 ## 5. 시험 격리
 

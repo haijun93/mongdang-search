@@ -10,6 +10,7 @@ members = [
     "kfind/doctext",# 문서 본문·위계 추출(HWPX 최소 구현, MONGSPLIT1)
     "crates/kfind", # 색인 서비스(파이프·서비스·사용자 모드)
     "crates/ids",   # 독립 식별자(이름·파이프·설정 폴더 등) 한 곳
+    "bench",        # MONGSPLIT3: Everything 비교 측정 도구(제품에 들어가지 않음)
 ]
 
 # 견고성: 패닉 격리(catch_unwind)가 동작하려면 unwind여야 한다. abort로 바꾸지 말 것.

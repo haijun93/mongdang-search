@@ -24,8 +24,10 @@
 - 파일명 문법: 와일드카드(`*.hwp`), 또는(`(a|b)`), 제외(`-초안`), `ext:`, `size:`, `dm:`(고친 날짜), `path:`
 - 단축키로 여는 검색 창(기본 `Ctrl+Alt+M`, 다른 앱이 쓰고 있으면 대안 단축키로 열고 알림), 트레이, 밝게·어둡게·고대비 테마,
   결과 CSV/TSV 내보내기
-- 문서 본문·위계 추출의 Rust 독자 구현: HWPX·DOCX·XLSX·PPTX·TXT·MD(악성 문서 방어: DTD·외부 개체 거절, 압축 폭탄·경로 탈출
-  방어, 크기·시간 상한). HWP 5.0·PDF 는 3단계. 설계는 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 문서 본문·위계 추출의 Rust 독자 구현: HWPX·HWP 5.0·DOCX·XLSX·PPTX·PDF·TXT·MD(악성 문서 방어: DTD·외부 개체 거절, 압축 폭탄·
+  경로 탈출·OLE 사슬 순환·PDF 중첩 방어, 크기·시간 상한). HWP·PDF 는 메모리·시간을 묶은 자식 프로세스에서 읽어 해석기 결함이
+  서비스를 멈추지 않음. 암호·배포용 HWP, 글자 없는(스캔) PDF 는 이유와 함께 건너뜀. 설계는 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
+  위계 규칙은 [docs/HIERARCHY_RULES.md](docs/HIERARCHY_RULES.md)
 - **실시간 본문 색인**: 색인 서비스가 등록 폴더를 감시하다가 저장 직후 그 파일만 다시 색인(합성 3만 문서에서 저장 → 검색
   약 0.4초). 임시 파일(`~$` 등) 무시, 잠긴 파일은 나중에 다시, OneDrive 온라인 전용 파일은 내려받지 않음, 시작 때는 바뀐 파일만,
   배터리 절약 모드에서 밀린 작업 멈춤, 쉴 때 CPU 0%. 못 읽은 문서는 쉬운 말 이유와 함께 상태에 남김
@@ -39,7 +41,8 @@
 | `crates/kfind/` | `kfind` | 색인 서비스(Windows 서비스 또는 사용자 모드, 파이프 질의, 본문 일꾼, 실행 파일 `mongdang-index.exe`) |
 | `kfind/core/` | `kfind-core` | 본문 문장 색인·질의 엔진, 한국어 질의 규칙 |
 | `kfind/names/` | `kfind-names` | 파일명·폴더명 색인(MFT·USN·폴더 감시) |
-| `kfind/doctext/` | `kfind-doctext` | 문서 본문·위계 추출(HWPX·DOCX·XLSX·PPTX·TXT·MD, 안전한 zip·XML) |
+| `kfind/doctext/` | `kfind-doctext` | 문서 본문·위계 추출(HWPX·HWP·DOCX·XLSX·PPTX·PDF·TXT·MD, 안전한 zip·XML·OLE, 자식 프로세스 추출) |
+| `bench/` | `mongdang-bench` | 측정 도구(`everything-compare`: 같은 합성 폴더로 Everything·몽땅검색 비교, 제품에 들어가지 않음) |
 | `ui_theme/` | `ui_theme` | 색 표·Windows 테마 감지 |
 | `crates/ids/` | `mongdang-ids` | 독립 식별자(앱 이름·창 클래스·파이프·서비스·설정 폴더) |
 
@@ -69,8 +72,9 @@ $env:CARGO_TARGET_DIR = "E:\cargo-target\mongdang-search"
 cargo build --release            # mongdang.exe(앱), mongdang-index.exe(색인 서비스)
 ```
 
-본문 색인 폴더 정하기: 파이프 명령 `{"command":"content_roots","roots":["D:\\업무"]}`, 또는 사용자 모드 시작 인자
-`mongdang-index.exe --user --content-root D:\업무`. 진행·건너뛴 문서는 `{"command":"content_status"}`.
+본문 색인 폴더 정하기: 앱 **설정 → 본문 색인** 탭(폴더 추가·빼기, 상태·건너뛴 문서와 이유, 일시정지, 배터리 절약 모드일 때
+동작, 전체 다시 만들기). 파이프 명령으로도 된다: `content_roots`·`content_status`·`content_pause`·`content_battery`·
+`content_rebuild`, 또는 사용자 모드 시작 인자 `mongdang-index.exe --user --content-root D:\업무`.
 
 ## 시험
 
@@ -96,6 +100,8 @@ cargo test --workspace
 - [docs/GOALS.md](docs/GOALS.md): Everything 보다 우수함의 측정 기준표와 현재 값
 - [docs/MONGSPLIT1_RESULT_2026-12-04.md](docs/MONGSPLIT1_RESULT_2026-12-04.md): 독립 저장소 분리 1단계 결과
 - [docs/MONGSPLIT2_RESULT_2026-12-05.md](docs/MONGSPLIT2_RESULT_2026-12-05.md): 2단계 결과(본문·위계 실시간 색인, 측정)
+- [docs/MONGSPLIT3_RESULT_2026-12-05.md](docs/MONGSPLIT3_RESULT_2026-12-05.md): 3단계 결과(HWP·PDF, 자식 추출, 설정 화면, 메모리)
+- [docs/HIERARCHY_RULES.md](docs/HIERARCHY_RULES.md): 위계 규칙과 합성 사례표
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): 외부 크레이트 라이선스
 
 ## 라이선스

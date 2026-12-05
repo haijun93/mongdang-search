@@ -5,7 +5,7 @@
 대조한다(아래 §5).
 
 - 코드: `kfind/doctext/src/lib.rs`(`level_of`, `outline_level`), `build.rs`(제목 규칙·표 칸), 형식별 추출기.
-- 시험: `kfind/doctext/tests/data/hierarchy_cases.tsv`(합성 사례표, 61줄) + `tests/hierarchy_cases.rs`(사례표·형식별 구조
+- 시험: `kfind/doctext/tests/data/hierarchy_cases.tsv`(합성 사례표, 52줄) + `tests/hierarchy_cases.rs`(사례표·형식별 구조
   규칙·제목 규칙), `lib.rs` 단위 시험 `level_rules`.
 
 ## 1. 수준 값
