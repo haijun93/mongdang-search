@@ -150,25 +150,21 @@ impl Volume {
         mut f: impl FnMut(u64, u64, &[u16], u32),
     ) -> Result<usize> {
         let mut buf = vec![0u8; 1 << 20];
-        let mut start: u64 = 0;
-        let mut count = 0usize;
-        loop {
-            let mut inp = [0u8; 24];
-            inp[0..8].copy_from_slice(&start.to_le_bytes());
-            inp[8..16].copy_from_slice(&0i64.to_le_bytes());
-            inp[16..24].copy_from_slice(&high_usn.to_le_bytes());
-            match self.ioctl(FSCTL_ENUM_USN_DATA, &inp, &mut buf) {
-                Ok(n) if n >= 8 => {
-                    start = u64::from_le_bytes(buf[0..8].try_into().unwrap());
-                    count += parse_records(&buf[8..n], |r| f(r.frn, r.parent, r.name, r.attrs));
+        enum_loop(
+            |start| {
+                let mut inp = [0u8; 24];
+                inp[0..8].copy_from_slice(&start.to_le_bytes());
+                inp[8..16].copy_from_slice(&0i64.to_le_bytes());
+                inp[16..24].copy_from_slice(&high_usn.to_le_bytes());
+                match self.ioctl(FSCTL_ENUM_USN_DATA, &inp, &mut buf) {
+                    Ok(n) => Ok(Some(buf[..n].to_vec())),
+                    Err(ERROR_HANDLE_EOF) => Ok(None),
+                    Err(ERROR_ACCESS_DENIED) => Err(Error::AccessDenied),
+                    Err(e) => Err(Error::Io(std::io::Error::from_raw_os_error(e as i32))),
                 }
-                Ok(_) => break,
-                Err(ERROR_HANDLE_EOF) => break,
-                Err(ERROR_ACCESS_DENIED) => return Err(Error::AccessDenied),
-                Err(e) => return Err(Error::Io(std::io::Error::from_raw_os_error(e as i32))),
-            }
-        }
-        Ok(count)
+            },
+            &mut f,
+        )
     }
 
     /// `start`부터 USN 기록을 읽는다. `wait_secs`가 Some이면 새 기록이 올 때까지(최대 그 초) 막혀 기다린다(0 = 끝없이).
@@ -205,25 +201,7 @@ impl Volume {
         inp[24..32].copy_from_slice(&(if wait_secs.is_some() { 1u64 } else { 0 }).to_le_bytes());
         inp[32..40].copy_from_slice(&j.id.to_le_bytes());
         match self.ioctl(FSCTL_READ_USN_JOURNAL, &inp, buf) {
-            Ok(n) if n >= 8 => {
-                let next = i64::from_le_bytes(buf[0..8].try_into().unwrap());
-                let mut out = Vec::new();
-                let mut frns = Vec::new();
-                parse_records(&buf[8..n], |r| {
-                    frns.push(r.frn);
-                    out.push(Change {
-                        vol,
-                        rec: rec_of(r.frn),
-                        parent: rec_of(r.parent),
-                        name: String::from_utf16_lossy(r.name),
-                        attrs: r.attrs,
-                        kind: kind_from_reason(r.reason),
-                        time: r.time,
-                    })
-                });
-                Ok((next, out, frns))
-            }
-            Ok(_) => Ok((start, Vec::new(), Vec::new())),
+            Ok(n) => Ok(decode_usn_output(vol, &buf[..n], start)),
             Err(ERROR_JOURNAL_ENTRY_DELETED) => {
                 Err(Error::Rescan("journal entries deleted".into()))
             }
@@ -377,6 +355,61 @@ pub fn parse_records(mut b: &[u8], mut f: impl FnMut(Record)) -> usize {
     n
 }
 
+/// MONGSPLIT5: `FSCTL_ENUM_USN_DATA` 되풀이(장치 없이 시험할 수 있게 가져오기를 받는다). `fetch(시작 번호)` 는 출력 바이트
+/// (앞 8바이트 = 다음 시작 번호, 그 뒤 USN 기록들) 또는 끝(None). 출력이 8바이트 미만이거나 다음 시작 번호가 앞으로 가지
+/// 않으면(깨진 출력·같은 자리 되풀이) 멈춘다 — 끝없이 돌지 않는다. 읽은 기록 수를 돌려준다.
+pub fn enum_loop(
+    mut fetch: impl FnMut(u64) -> Result<Option<Vec<u8>>>,
+    f: &mut dyn FnMut(u64, u64, &[u16], u32),
+) -> Result<usize> {
+    let mut start: u64 = 0;
+    let mut count = 0usize;
+    while let Some(out) = fetch(start)? {
+        if out.len() < 8 {
+            break;
+        }
+        let next = u64::from_le_bytes(out[0..8].try_into().unwrap());
+        count += parse_records(&out[8..], |r| f(r.frn, r.parent, r.name, r.attrs));
+        if next <= start {
+            break;
+        }
+        start = next;
+    }
+    Ok(count)
+}
+
+/// MONGSPLIT5: `FSCTL_READ_USN_JOURNAL` 출력 → (다음 USN, 변경, 변경마다 전체 파일 참조 번호). 8바이트 미만이면 `start` 그대로.
+pub fn decode_usn_output(vol: u16, out: &[u8], start: i64) -> (i64, Vec<Change>, Vec<u64>) {
+    if out.len() < 8 {
+        return (start, Vec::new(), Vec::new());
+    }
+    let next = i64::from_le_bytes(out[0..8].try_into().unwrap());
+    let mut changes = Vec::new();
+    let mut frns = Vec::new();
+    parse_records(&out[8..], |r| {
+        frns.push(r.frn);
+        changes.push(Change {
+            vol,
+            rec: rec_of(r.frn),
+            parent: rec_of(r.parent),
+            name: String::from_utf16_lossy(r.name),
+            attrs: r.attrs,
+            kind: kind_from_reason(r.reason),
+            time: r.time,
+        })
+    });
+    (next, changes, frns)
+}
+
+/// MONGSPLIT5: 열거한 MFT 항목 하나를 만들기에 넣는다(UTF-16 이름, 짝 없는 대리 글자는 대체 글자).
+pub fn push_enum_record(b: &mut Builder, vol: u16, scratch: &mut String, frn: u64, parent: u64, name: &[u16], attrs: u32) {
+    scratch.clear();
+    for c in char::decode_utf16(name.iter().copied()) {
+        scratch.push(c.unwrap_or('\u{FFFD}'));
+    }
+    b.push(vol, frn, parent, scratch, attrs);
+}
+
 /// 볼륨 하나를 MFT 열거로 만들기에 넣는다. 돌려주는 값: (볼륨 번호, 저널, 항목 수).
 pub fn index_volume(b: &mut Builder, letter: char) -> Result<(u16, Option<Journal>, usize)> {
     let v = Volume::open(letter)?;
@@ -384,13 +417,7 @@ pub fn index_volume(b: &mut Builder, letter: char) -> Result<(u16, Option<Journa
     let vol = b.add_volume(&format!("{letter}:"), ROOT_REC);
     let high = j.map(|j| j.next_usn).unwrap_or(i64::MAX);
     let mut s = String::new();
-    let n = v.enum_mft(high, |frn, parent, name, attrs| {
-        s.clear();
-        for c in char::decode_utf16(name.iter().copied()) {
-            s.push(c.unwrap_or('\u{FFFD}'));
-        }
-        b.push(vol, frn, parent, &s, attrs);
-    })?;
+    let n = v.enum_mft(high, |frn, parent, name, attrs| push_enum_record(b, vol, &mut s, frn, parent, name, attrs))?;
     Ok((vol, j, n))
 }
 
