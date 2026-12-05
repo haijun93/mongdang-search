@@ -457,6 +457,22 @@ pub const LOCAL_DOC_CACHE: usize = 8;
 impl LocalDocs {
     /// 문단 번호의 원문과 위치 꼬리표(시트 행·슬라이드, 없으면 None). 읽지 못하면 None.
     pub fn body_and_location(&mut self, path: &str, para: u32) -> Option<(String, Option<String>)> {
+        self.with_doc(path, |paras| {
+            paras.binary_search_by_key(&para, |x| x.p).ok().map(|i| (paras[i].t.clone(), paras[i].loc.clone()))
+        })?
+    }
+
+    /// MONGSPLIT5: `after` 문단 뒤(None 이면 처음부터)에서 질의 낱말 `terms` 를 모두 품은 첫 문단(번호, 원문, 위치, 위계).
+    pub fn next_matching(&mut self, path: &str, after: Option<u32>, terms: &[TermForms]) -> Option<(u32, String, Option<String>, u8)> {
+        self.with_doc(path, |paras| {
+            paras.iter().filter(|x| after.is_none_or(|a| x.p > a)).find_map(|x| {
+                has_all_terms(&x.t, terms).then(|| (x.p, x.t.clone(), x.loc.clone(), x.lv))
+            })
+        })?
+    }
+
+    /// 문서의 문단(최근 문서는 기억한 것)으로 `f` 를 부른다. 읽지 못하면 None.
+    fn with_doc<T>(&mut self, path: &str, f: impl FnOnce(&[kfind_doctext::Para]) -> T) -> Option<T> {
         use std::os::windows::fs::MetadataExt;
         let p = Path::new(path);
         kfind_doctext::Format::from_path(p)?;
@@ -490,14 +506,10 @@ impl LocalDocs {
                 (path.to_owned(), size, mtime, paras)
             }
         };
-        let found = entry
-            .3
-            .binary_search_by_key(&para, |x| x.p)
-            .ok()
-            .map(|i| (entry.3[i].t.clone(), entry.3[i].loc.clone()));
+        let found = f(&entry.3);
         self.cache.push_front(entry);
         self.cache.truncate(LOCAL_DOC_CACHE);
-        found
+        Some(found)
     }
 }
 
@@ -694,10 +706,41 @@ impl Backend {
                 Some(p) => p.body_and_location(&row.path, para).ok().flatten(),
                 None => local.body_and_location(&row.path, para),
             };
+            // MONGSPLIT5 미리보기 문장 고르기(독립 모드, 문서는 이미 읽어 둔 것):
+            // - 파일명 단 줄이 합친 근거가 문서 제목(파일 이름과 같은 글)뿐이면 질의 낱말을 모두 품은 다음 문단을 쓴다
+            //   (없으면 미리보기 없음 — 파일 이름을 되풀이하지 않는다).
+            // - 근거 문단이 질의 낱말 일부만 품으면(예: `월 요금` 에 제목 `3. 요금`) 모두 품은 문단이 문서에 있을 때 그것을 쓴다.
+            //   순위·단은 그대로이고 위치 칸만 보인 문단으로 바꾼다.
+            let name_row = row.match_kinds.first() == Some(&crate::tm_state::ResultKind::Names);
+            let forms = term_forms(terms);
+            let found = match found {
+                Some((body, _)) if name_row && same_as_file_name(&body, &row.name) => {
+                    let next = if table.is_none() && !forms.is_empty() { local.next_matching(&row.path, Some(para), &forms) } else { None };
+                    next.map(|(p, body, loc, _)| {
+                        row.para = Some(p);
+                        (body, loc)
+                    })
+                }
+                Some((body, loc)) if table.is_none() && forms.len() >= 2 && !has_all_terms(&body, &forms) => {
+                    match local.next_matching(&row.path, None, &forms) {
+                        Some((p, better, better_loc, lv)) => {
+                            row.para = Some(p);
+                            if !name_row {
+                                row.location = format!("문단 {} · 위계 {}", p + 1, lv);
+                            }
+                            Some((better, better_loc))
+                        }
+                        None => Some((body, loc)),
+                    }
+                }
+                other => other,
+            };
             if let Some((body, loc_label)) = found {
                 row.snippet = crate::highlight::excerpt(&body, terms, EXCERPT_BEFORE, EXCERPT_MAX);
                 row.preview = body;
-                if let Some(lbl) = loc_label {
+                // MONGSPLIT5: 파일명 단 줄은 위치 칸에 크기·날짜를 그대로 둔다(본문 근거는 미리보기 문장으로만).
+                let name_row = row.match_kinds.first() == Some(&crate::tm_state::ResultKind::Names);
+                if let Some(lbl) = loc_label.filter(|_| !name_row) {
                     if !lbl.is_empty() {
                         row.location = lbl;
                     }
@@ -1054,6 +1097,42 @@ pub fn display_query_groups(query: &str, enabled: bool) -> Vec<String> {
     if enabled {
         kfind_core::related_query::parse_related_query(query).unwrap_or_default().into_iter().map(|g|g.query).collect()
     } else { kfind_core::split_semicolon_groups(query) }
+}
+
+/// 질의 낱말 하나의 비교형 갈래(그대로, 조사를 뗀 꼴).
+pub type TermForms = Vec<String>;
+
+/// 질의 낱말들의 비교형 갈래(빈 낱말은 뺀다).
+fn term_forms(terms: &[String]) -> Vec<TermForms> {
+    terms
+        .iter()
+        .filter_map(|t| {
+            let f = kfind_core::fold(t);
+            if f.is_empty() {
+                return None;
+            }
+            let mut forms = vec![f];
+            if let Some(stem) = kfind_core::strip_particle(t).map(kfind_core::fold).filter(|s| !s.is_empty()) {
+                if !forms.contains(&stem) {
+                    forms.push(stem);
+                }
+            }
+            Some(forms)
+        })
+        .collect()
+}
+
+/// 글이 질의 낱말을 모두(갈래 하나라도) 품는가.
+fn has_all_terms(text: &str, terms: &[TermForms]) -> bool {
+    let f = kfind_core::fold(text);
+    terms.iter().all(|forms| forms.iter().any(|t| f.contains(t.as_str())))
+}
+
+/// 문단 글이 파일 이름(확장자 뺀 것)과 비교형으로 같은가(문서 제목이 파일 이름을 되풀이하는 경우).
+fn same_as_file_name(body: &str, name: &str) -> bool {
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    let (a, b) = (kfind_core::fold(body), kfind_core::fold(stem));
+    !a.is_empty() && a == b
 }
 
 fn row(hit: &DocHit, path: Option<&str>) -> Row {

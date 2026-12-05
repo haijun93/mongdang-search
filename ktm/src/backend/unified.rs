@@ -481,6 +481,24 @@ pub fn path_key(path: &str) -> String {
     format!("{prefix}{}", components.join("\\"))
 }
 
+/// MONGSPLIT5: 같은 문서가 아래 단에도 나오면 버리지 않고 근거를 이긴 줄에 합친다(단 표시 `이름·본문`, 그리고 이긴 줄에
+/// 내용 근거가 없으면 그 문단·미리보기 문장). 파일명으로 찾은 문서도 본문에서 어디가 맞았는지 보인다. 근거 문단이 파일
+/// 이름을 되풀이하는 문서 제목이면 `Backend::fill_snippets` 가 그 문서의 다음 일치 문단을 찾는다.
+fn absorb(winner: &mut Row, other: &Row, kind: ResultKind) {
+    if !winner.match_kinds.contains(&kind) {
+        winner.match_kinds.push(kind);
+    }
+    if winner.para.is_none() && other.para.is_some() {
+        winner.para = other.para;
+        winner.snippet = other.snippet.clone();
+        winner.preview = other.preview.clone();
+        winner.snippet_tried = other.snippet_tried;
+        if winner.group_matches.is_empty() {
+            winner.group_matches = other.group_matches.clone();
+        }
+    }
+}
+
 /// Highest returned source wins even when that source's display quota is full.
 /// Input order is irrelevant; rank within each source remains stable.
 pub fn merge(batches: &[(ResultKind, Vec<Row>)], limit: usize) -> Vec<Row> {
@@ -496,7 +514,8 @@ pub fn merge(batches: &[(ResultKind, Vec<Row>)], limit: usize) -> Vec<Row> {
             }
         }
     }
-    let mut seen = HashSet::new();
+    // 문서 열쇠 → 이긴 줄의 (단, 자리). 단이 가득 차 버린 문서는 None.
+    let mut seen: HashMap<String, Option<(usize, usize)>> = HashMap::new();
     // UNIFIED3: 전수 세션과 같은 규칙. 위계 단은 제목·항목 일치만, 페이지 빈칸은 단 순서로 채운다.
     let mut tiers: [Vec<Row>; 3] = Default::default();
     for (i, (kind, _)) in TIERS.into_iter().enumerate() {
@@ -515,9 +534,17 @@ pub fn merge(batches: &[(ResultKind, Vec<Row>)], limit: usize) -> Vec<Row> {
                 } else {
                     format!("anonymous:{kind:?}:{ordinal}")
                 };
-                if !seen.insert(key) || tiers[i].len() >= OUTPUT_LIMIT {
+                if let Some(at) = seen.get(&key) {
+                    if let Some((t, pos)) = *at {
+                        absorb(&mut tiers[t][pos], row, kind);
+                    }
                     continue;
                 }
+                if tiers[i].len() >= OUTPUT_LIMIT {
+                    seen.insert(key, None);
+                    continue;
+                }
+                seen.insert(key, Some((i, tiers[i].len())));
                 let mut row = row.clone();
                 row.match_kinds = vec![kind];
                 tiers[i].push(row);
@@ -657,7 +684,7 @@ impl Session {
             }
         }
         let mut session = Self::default();
-        let mut seen = HashSet::new();
+        let mut seen: HashMap<String, (usize, usize)> = HashMap::new();
         // 전수 Row는 복사하지 않고 승자만 세션으로 이동한다.
         let mut batches = batches;
         batches.sort_by_key(|(kind, _)| match kind {
@@ -687,11 +714,14 @@ impl Session {
             }
             for (ordinal, mut row) in answer.rows.drain(..).enumerate() {
                 let key = identity(&row, &aliases, kind, ordinal);
-                if seen.insert(key) {
-                    row.match_kinds = vec![kind];
-                    row.rank = session.tiers[i].len();
-                    session.tiers[i].push(row);
+                if let Some(&(t, pos)) = seen.get(&key) {
+                    absorb(&mut session.tiers[t][pos], &row, kind);
+                    continue;
                 }
+                seen.insert(key, (i, session.tiers[i].len()));
+                row.match_kinds = vec![kind];
+                row.rank = session.tiers[i].len();
+                session.tiers[i].push(row);
             }
         }
         session
@@ -937,8 +967,33 @@ mod tests {
             80,
         );
         assert_eq!(rows.len(), 4);
-        assert_eq!(rows[0].match_kinds, [ResultKind::Names]);
+        // MONGSPLIT5: 같은 문서(경로·문서 ID 별칭)의 아래 단 근거는 이긴 줄에 합친다(사양 변경, 예전 [Names]).
+        assert_eq!(rows[0].match_kinds, [ResultKind::Names, ResultKind::Hierarchy, ResultKind::Body]);
         assert_eq!(rows[1].match_kinds, [ResultKind::Names]);
+    }
+
+    /// MONGSPLIT5: 이긴 줄에 내용 근거가 없으면 아래 단의 문단을 가져온다(미리보기 문장용). 이미 있으면 그대로.
+    #[test]
+    fn duplicates_lend_their_paragraph_to_the_winner() {
+        let with_para = |path: &str, id: u64, para: u32| Row { para: Some(para), ..row(path, id) };
+        for rows in [
+            merge(&[(ResultKind::Names, vec![row("/a", 0)]), (ResultKind::Hierarchy, vec![with_para("/a", 7, 3)]), (ResultKind::Body, vec![with_para("/a", 7, 9)])], 80),
+            Session::from_complete(vec![
+                (ResultKind::Body, Answer { rows: vec![with_para("/a", 7, 9)], ..Answer::default() }),
+                (ResultKind::Names, Answer { rows: vec![row("/a", 0)], ..Answer::default() }),
+                (ResultKind::Hierarchy, Answer { rows: vec![with_para("/a", 7, 3)], ..Answer::default() }),
+            ])
+            .page(Cursor::default(), 80)
+            .unwrap()
+            .answer
+            .rows,
+        ] {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].match_kinds, [ResultKind::Names, ResultKind::Hierarchy, ResultKind::Body]);
+            assert_eq!(rows[0].para, Some(3), "가장 높은 아래 단의 문단");
+        }
+        let rows = merge(&[(ResultKind::Hierarchy, vec![with_para("/b", 8, 1)]), (ResultKind::Body, vec![with_para("/b", 8, 5)])], 80);
+        assert_eq!((rows.len(), rows[0].para), (1, Some(1)), "이긴 줄의 문단은 그대로");
     }
 
     #[test]
@@ -958,7 +1013,15 @@ mod tests {
         assert_eq!(rows[20].doc_id, 26);
         assert_eq!(rows[40].doc_id, 51);
         assert_eq!(rows[79].doc_id, 90);
-        assert!(rows.iter().all(|r| r.match_kinds.len() == 1));
+        // MONGSPLIT5: 아래 단에도 나온 문서는 그 단 표시를 합친다(사양 변경, 예전엔 모두 한 단).
+        for r in &rows {
+            let want: &[ResultKind] = match r.doc_id {
+                1..=25 => &[ResultKind::Names, ResultKind::Hierarchy, ResultKind::Body],
+                26..=50 => &[ResultKind::Hierarchy, ResultKind::Body],
+                _ => &[ResultKind::Body],
+            };
+            assert_eq!(r.match_kinds, want, "{}", r.doc_id);
+        }
     }
 
     #[test]
