@@ -37,7 +37,28 @@ const SCENARIOS: &[&str] = &[
     "27_period_custom",
     "28_period_6months",
     "29_sidebar_index",
+    "30_content_index",
 ];
+
+/// MONGSPLIT3: '본문 색인' 탭 장면용 고정 상태(합성 경로).
+fn content_fixture() -> ktm::content_ui::ContentView {
+    let now = 1_796_428_800_000i64;
+    let status = serde_json::json!({
+        "state": "indexing", "paused": false, "pause_reason": null, "battery_mode": "live_only",
+        "backlog": 120, "pending": 1, "skipped_count": 3,
+        "roots": [r"D:\업무\2026 사업", r"E:\보고서 모음"],
+        "root_info": [
+            {"path": r"D:\업무\2026 사업", "docs": 12345, "skipped": 2, "updated_ms": now - 180_000},
+            {"path": r"E:\보고서 모음", "docs": 870, "skipped": 1, "updated_ms": now - 7_200_000}
+        ],
+        "skipped": [
+            {"path": r"D:\업무\2026 사업\비밀 계획.hwp", "reason": "암호가 걸린 문서라 본문을 읽지 않았습니다"},
+            {"path": r"D:\업무\2026 사업\배포 공문.hwp", "reason": "배포용(보호) 문서라 본문을 읽지 않았습니다"},
+            {"path": r"E:\보고서 모음\스캔 결재.pdf", "reason": "글자가 없는 그림(스캔) 문서라 본문을 읽지 않았습니다"}
+        ]
+    });
+    ktm::content_ui::view(&status, now)
+}
 
 fn rows() -> Vec<Row> {
     use tm_state::ResultKind::*;
@@ -127,6 +148,7 @@ unsafe fn setup(h: HWND, name: &str) {
             u.elapsed_secs = None;
             u.coverage = None;
             u.hidden_by_settings = false;
+            u.content_view = None;
         });
         let long_query = (1..=4).map(|i|format!("{i}번 아주 긴 한글 검색어와 공사 계약 안전관리계획 ").repeat(4)).collect::<Vec<_>>().join("; ");
         let query = match name {
@@ -291,6 +313,12 @@ unsafe fn setup(h: HWND, name: &str) {
                     u.state.date_filter = DateFilter::Custom;
                     u.state.options.days = Some(180);
                     u.state.custom_date_range = Some((20260603, 20261203));
+                }
+                "30_content_index" => {
+                    result_phase(u);
+                    u.modal = Some(ktm::layout::ModalKind::Settings);
+                    u.modal_tab = 4;
+                    u.content_view = Some(content_fixture());
                 }
                 "29_sidebar_index" => {
                     result_phase(u);
@@ -562,6 +590,31 @@ unsafe fn theme_checks(h: HWND, dir: &Path) -> Vec<String> {
     }
 }
 
+/// MONGSPLIT3: '본문 색인' 탭 배치(이 배율·창 크기에서 위 다섯 줄과 폴더 두 개가 내용 영역 안에 들어가는지)와
+/// 줄 가운데를 누르면 맞는 일이 되는지(순수 판정 함수로, 서비스 호출 없이).
+unsafe fn content_tab_checks(h: HWND) -> Vec<String> {
+    unsafe {
+        use ktm::content_ui::{Action, hit};
+        let mut r: RECT = std::mem::zeroed();
+        GetClientRect(h, &mut r);
+        let c = ktm::layout::modal_rects(r.right, r.bottom, 5).content;
+        let (line, list) = (scale(h, 38), scale(h, 26).max(1));
+        let view = with(|u| u.content_view.clone()).unwrap_or_default();
+        let rows_bottom = c.top + line * ktm::content_ui::TOP_ROWS as i32;
+        let roots_bottom = rows_bottom + 2 * list * view.roots.len() as i32;
+        let mut log = vec![format!(
+            "{} 본문 색인 배치: 위 줄 끝 {rows_bottom}, 폴더 끝 {roots_bottom}, 내용 아래 {} (줄 {line}, 목록 {list})",
+            if roots_bottom <= c.bottom { "PASS" } else { "FAIL" },
+            c.bottom
+        )];
+        let want = [Action::Refresh, Action::TogglePause, Action::NextBattery, Action::AddFolder, Action::Rebuild];
+        let rows_ok = want.iter().enumerate().all(|(i, a)| hit(line * i as i32 + line / 2, false, line, list, view.roots.len()).as_ref() == Some(a));
+        let remove_ok = hit(line * 5 + 2 * list + list + list / 2, true, line, list, view.roots.len()) == Some(Action::RemoveRoot(1));
+        log.push(format!("{} 본문 색인 누르기: 줄 {rows_ok}, 폴더 빼기 {remove_ok}", if rows_ok && remove_ok { "PASS" } else { "FAIL" }));
+        log
+    }
+}
+
 /// 실제 창 프로시저로 가짜 클릭·히트 테스트를 보내 단추가 작동하는지 확인한다.
 unsafe fn interaction_checks(h: HWND) -> Vec<String> {
     unsafe {
@@ -790,6 +843,9 @@ pub unsafe fn run(h: HWND, dir: &Path, dpi: i32, scenario: &str) -> Result<(), S
             std::fs::write(file.with_extension("txt"),geometry.join("\n")).map_err(|e|e.to_string())?;
 
             report.push(format!("장면 {name}: {}", file.file_name().unwrap().to_string_lossy()));
+            if *name == "30_content_index" {
+                report.extend(content_tab_checks(h));
+            }
             let children = visible_children(h);
             let stray = children.iter().any(|c| c.starts_with("알 수 없는"));
             report.push(format!("{} 자식 창 {name}: {}", if stray { "FAIL" } else { "PASS" }, children.join(" / ")));

@@ -37,7 +37,8 @@ pub enum ModalHit {
 pub struct ModalRects {
     pub panel: RECT,
     pub close: RECT,
-    pub tabs: [RECT; 4],
+    /// 탭 칸(최대 5: 설정 창 일반·검색·시스템·진단·본문 색인).
+    pub tabs: [RECT; 5],
     pub content: RECT,
 }
 
@@ -59,14 +60,14 @@ pub fn modal_rects(width: i32, height: i32, tabs: usize) -> ModalRects {
         bottom: panel.top + 41,
     };
     let usable = (panel.right - panel.left - 24).max(0);
-    let count = tabs.clamp(1, 4);
+    let count = tabs.clamp(1, 5);
     let tab_w = usable / count as i32;
     let mut rects = [RECT {
         left: 0,
         top: 0,
         right: 0,
         bottom: 0,
-    }; 4];
+    }; 5];
     for (i, rect) in rects.iter_mut().enumerate() {
         let left = panel.left + 12 + tab_w * i as i32;
         *rect = RECT {
@@ -102,7 +103,7 @@ pub fn hit_modal(x: i32, y: i32, width: i32, height: i32, tabs: usize) -> ModalH
     if x >= r.close.left && x < r.close.right && y >= r.close.top && y < r.close.bottom {
         return ModalHit::Close;
     }
-    for (i, tab) in r.tabs.iter().take(tabs.clamp(1, 4)).enumerate() {
+    for (i, tab) in r.tabs.iter().take(tabs.clamp(1, 5)).enumerate() {
         if x >= tab.left && x < tab.right && y >= tab.top && y < tab.bottom {
             return ModalHit::Tab(i);
         }
@@ -1668,6 +1669,10 @@ mod tests {
         let r = modal_rects(900, 700, 4);
         assert!(r.tabs[0].right <= r.tabs[1].left + 1);
         assert!(r.tabs[3].right == r.panel.right - 12);
+        // MONGSPLIT3: 설정 창 탭 5개(본문 색인)도 패널 안에 끝난다.
+        let r = modal_rects(900, 700, 5);
+        assert!(r.tabs[3].right <= r.tabs[4].left + 1 && r.tabs[4].right == r.panel.right - 12);
+        assert_eq!(hit_modal(r.tabs[4].left + 2, r.tabs[4].top + 2, 900, 700, 5), ModalHit::Tab(4));
     }
     #[test]
     fn modal_close_hit_detected() {

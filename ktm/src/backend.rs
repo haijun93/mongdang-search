@@ -1519,6 +1519,17 @@ fn decode_names_build(bytes: &[u8]) -> Result<String> {
 }
 
 /// Reads name-index state from the service pipe without changing service state.
+/// MONGSPLIT3: 본문 색인 설정 요청(`content_status`·`content_pause`·`content_battery`·`content_roots`·`content_rebuild`).
+/// 오류는 화면에 보일 쉬운 말.
+pub fn pipe_content(name: &str, request: &Value) -> Result<Value> {
+    let bytes = pipe_call_with_timeout(name, request, Duration::from_secs(12)).map_err(|e| crate::content_ui::plain_error(&e))?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|e| crate::content_ui::plain_error(&e.to_string()))?;
+    if value["ok"] != true {
+        return Err(crate::content_ui::plain_error(value["error"].as_str().unwrap_or("")));
+    }
+    value.get("result").cloned().ok_or_else(|| crate::content_ui::plain_error(""))
+}
+
 pub fn pipe_names_status(name: &str) -> Result<Value> {
     let bytes = pipe_call_with_timeout(
         name,

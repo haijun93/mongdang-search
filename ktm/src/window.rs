@@ -194,6 +194,8 @@ struct Ui {
     modal_tab: usize,
     pending_ui_scale: u32,
     settings: Settings,
+    /// MONGSPLIT3: 설정 창 '본문 색인' 탭 화면(탭을 열 때·누른 뒤 색인 서비스에서 새로 받음).
+    content_view: Option<ktm::content_ui::ContentView>,
 }
 
 thread_local! {
@@ -213,6 +215,80 @@ fn local_drives() -> Vec<PathBuf> {
             path.is_dir().then_some(path)
         })
         .collect()
+}
+
+/// MONGSPLIT3: 설정 창 '본문 색인' 탭 번호.
+const CONTENT_TAB: usize = 4;
+
+fn settings_tab_count(kind: ktm::layout::ModalKind) -> usize {
+    if kind == ktm::layout::ModalKind::Statistics { 2 } else { 5 }
+}
+
+/// 색인 서비스 파이프 이름(`--pipe-name` 이 있으면 그것).
+fn service_pipe() -> String {
+    let args: Vec<String> = std::env::args().collect();
+    args.windows(2)
+        .find(|w| w[0] == "--pipe-name")
+        .map(|w| w[1].clone())
+        .unwrap_or_else(|| with(|u| u.link).pipe().to_owned())
+}
+
+/// '본문 색인' 탭 상태를 색인 서비스에서 새로 받는다(가벼운 파이프 호출 하나).
+fn refresh_content_view() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let view = match ktm::backend::pipe_content(&service_pipe(), &serde_json::json!({"command":"content_status"})) {
+        Ok(v) => ktm::content_ui::view(&v, now),
+        Err(e) => ktm::content_ui::unreachable(&e),
+    };
+    edit(|u| u.content_view = Some(view));
+}
+
+/// '본문 색인' 탭 안 클릭.
+unsafe fn content_click(h: HWND, x: i32, y: i32, content: RECT) {
+    use ktm::content_ui::Action;
+    let line = scale(h, 38);
+    let list = scale(h, 26).max(1);
+    let view = with(|u| u.content_view.clone());
+    let roots = view.as_ref().map_or(0, |v| v.roots.len());
+    let right_third = content.left + (content.right - content.left) * 2 / 3;
+    let Some(action) = ktm::content_ui::hit(y - content.top, x >= right_third, line, list, roots) else { return };
+    let offline = view.as_ref().is_none_or(|v| v.error.is_some());
+    let pipe = service_pipe();
+    let paths = view.as_ref().map(|v| v.root_paths.clone()).unwrap_or_default();
+    let send = |req: serde_json::Value, done: &str| ktm::backend::pipe_content(&pipe, &req).map(|_| Some(done.to_owned()));
+    let result: Result<Option<String>, String> = match action {
+        Action::Refresh => Ok(None),
+        _ if offline => Ok(None),
+        Action::TogglePause => {
+            let paused = view.as_ref().is_some_and(|v| v.paused);
+            send(serde_json::json!({"command":"content_pause","paused":!paused}), if paused { "본문 색인을 다시 시작했어요" } else { "본문 색인을 잠시 멈췄어요" })
+        }
+        Action::NextBattery => {
+            let next = ktm::content_ui::next_battery(view.as_ref().map_or("", |v| v.battery_mode.as_str()));
+            send(serde_json::json!({"command":"content_battery","mode":next}), &format!("배터리 절약 모드일 때: {}", ktm::content_ui::battery_label(next)))
+        }
+        Action::AddFolder => match pick_folder(h) {
+            Some(p) => send(serde_json::json!({"command":"content_roots","roots":ktm::content_ui::with_root(&paths, &p)}), "폴더를 더했어요. 본문을 색인합니다"),
+            None => Ok(None),
+        },
+        Action::Rebuild => {
+            let answer = unsafe {
+                MessageBoxW(h, wide("본문 색인을 지우고 처음부터 다시 만들까요?\n문서가 많으면 시간이 걸리고, 그동안 본문 검색 결과가 줄어듭니다.").as_ptr(),
+                    wide(ktm::APP_NAME).as_ptr(), MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST)
+            };
+            if answer == IDOK { send(serde_json::json!({"command":"content_rebuild"}), "본문 색인을 처음부터 다시 만들고 있어요") } else { Ok(None) }
+        }
+        Action::RemoveRoot(k) => {
+            let rest: Vec<String> = paths.iter().enumerate().filter(|(i, _)| *i != k).map(|(_, p)| p.clone()).collect();
+            send(serde_json::json!({"command":"content_roots","roots":rest}), "폴더를 뺐어요(그 폴더 문서는 본문 검색에서 빠집니다)")
+        }
+    };
+    match result {
+        Ok(Some(m)) => edit(|u| u.status_text = m),
+        Ok(None) => {}
+        Err(e) => edit(|u| u.status_text = e),
+    }
+    refresh_content_view();
 }
 
 fn pick_folder(owner: HWND) -> Option<String> {
@@ -2637,11 +2713,7 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                 DeleteObject(dim_bmp);
                 DeleteDC(dim_dc);
             }
-            let count = if kind == ktm::layout::ModalKind::Statistics {
-                2
-            } else {
-                4
-            };
+            let count = settings_tab_count(kind);
             let mr = modal_rects(r.right, r.bottom, count);
             fill(mr.panel, p.bg);
             let frame_brush = CreateSolidBrush(p.divider);
@@ -2668,10 +2740,10 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
             fill(close_rc, p.tab_hover);
             SelectObject(mem, with(|u| u.glyph));
             text("✕", close_rc, p.text, DT_CENTER);
-            let labels: [&str; 4] = if kind == ktm::layout::ModalKind::Statistics {
-                ["문서 통계", "검색 히스토리", "", ""]
+            let labels: [&str; 5] = if kind == ktm::layout::ModalKind::Statistics {
+                ["문서 통계", "검색 히스토리", "", "", ""]
             } else {
-                ["일반", "검색", "시스템", "진단"]
+                ["일반", "검색", "시스템", "진단", "본문 색인"]
             };
             let active = with(|u| u.modal_tab);
             for i in 0..count {
@@ -2881,6 +2953,45 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                             p.text_sub,
                             DT_END_ELLIPSIS,
                         );
+                    }
+                }
+            } else if active == CONTENT_TAB {
+                // MONGSPLIT3: 본문 색인 탭(상태·일시정지·배터리 모드·폴더 추가·다시 만들기, 등록 폴더, 건너뛴 문서).
+                let view = with(|u| u.content_view.clone())
+                    .unwrap_or_else(|| ktm::content_ui::unreachable("상태를 불러오는 중"));
+                let line = scale(h, 38);
+                let list = scale(h, 26).max(1);
+                let c = mr.content;
+                let mid = c.left + (c.right - c.left) * 3 / 10;
+                let right_third = c.left + (c.right - c.left) * 2 / 3;
+                for (i, label) in ktm::content_ui::LABELS.iter().enumerate() {
+                    let y = c.top + line * i as i32;
+                    if y + line > c.bottom {
+                        break;
+                    }
+                    text(label, RECT { left: c.left, top: y, right: mid, bottom: y + line }, p.text, DT_END_ELLIPSIS);
+                    let color = if i == 0 && view.error.is_some() { p.text_sub } else { p.accent };
+                    text(&view.values[i], RECT { left: mid, top: y, right: c.right, bottom: y + line }, color, DT_END_ELLIPSIS);
+                }
+                let mut y = c.top + line * ktm::content_ui::TOP_ROWS as i32;
+                for root in &view.roots {
+                    if y + 2 * list > c.bottom {
+                        break;
+                    }
+                    text(&root.path, RECT { left: c.left, top: y, right: c.right, bottom: y + list }, p.text, DT_END_ELLIPSIS);
+                    text(&root.detail, RECT { left: c.left + scale(h, 12), top: y + list, right: right_third, bottom: y + 2 * list }, p.text_sub, DT_END_ELLIPSIS);
+                    text("[빼기]", RECT { left: right_third, top: y + list, right: c.right, bottom: y + 2 * list }, p.accent, DT_RIGHT);
+                    y += 2 * list;
+                }
+                if !view.skipped.is_empty() && y + list <= c.bottom {
+                    text(&format!("건너뛴 문서 {}개", view.skipped_total), RECT { left: c.left, top: y, right: c.right, bottom: y + list }, p.text, 0);
+                    y += list;
+                    for (name, reason) in &view.skipped {
+                        if y + list > c.bottom {
+                            break;
+                        }
+                        text(&format!("{name} — {reason}"), RECT { left: c.left + scale(h, 12), top: y, right: c.right, bottom: y + list }, p.text_sub, DT_END_ELLIPSIS);
+                        y += list;
                     }
                 }
             } else {
@@ -3399,11 +3510,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                 let mut rc_w: RECT = std::mem::zeroed();
                 GetClientRect(h, &mut rc_w);
                 if let Some(kind) = with(|u| u.modal) {
-                    let count = if kind == ktm::layout::ModalKind::Statistics {
-                        2
-                    } else {
-                        4
-                    };
+                    let count = settings_tab_count(kind);
                     let hit = hit_modal(x, y, rc_w.right, rc_w.bottom, count);
                     match hit {
                         ModalHit::Outside | ModalHit::Close => {
@@ -3411,7 +3518,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                             layout(h);
                             SetFocus(with(|u| u.edit));
                         }
-                        ModalHit::Tab(i) => edit(|u| u.modal_tab = i),
+                        ModalHit::Tab(i) => {
+                            edit(|u| u.modal_tab = i);
+                            if kind == ktm::layout::ModalKind::Settings && i == CONTENT_TAB {
+                                refresh_content_view();
+                            }
+                        }
                         ModalHit::Content
                             if kind == ktm::layout::ModalKind::Statistics
                                 && with(|u| u.modal_tab == 1) =>
@@ -3425,6 +3537,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                                 event(h, Event::Input(q));
                                 event(h, Event::Submit);
                             }
+                        }
+                        ModalHit::Content if kind == ktm::layout::ModalKind::Settings && with(|u| u.modal_tab) == CONTENT_TAB => {
+                            content_click(h, x, y, modal_rects(rc_w.right, rc_w.bottom, count).content);
                         }
                         ModalHit::Content if kind == ktm::layout::ModalKind::Settings => {
                             let top = modal_rects(rc_w.right, rc_w.bottom, count).content.top;
@@ -4565,6 +4680,7 @@ pub fn run() -> Result<(), String> {
                 modal_tab: 0,
                 pending_ui_scale: settings.bounded_ui_scale(),
                 settings: settings.clone(),
+                content_view: None,
             })
         });
 

@@ -6,6 +6,7 @@ pub const APP_NAME: &str = ids::APP_NAME;
 pub const WINDOW_CLASS: &str = ids::WINDOW_CLASS;
 pub mod abbrev;
 pub mod backend;
+pub mod content_ui;
 pub mod actions;
 pub mod app_host;
 pub mod export;
