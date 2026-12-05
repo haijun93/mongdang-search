@@ -162,3 +162,12 @@ fn existing_instance_with_same_name_is_not_touched() {
     let _ = standin.kill();
     let _ = standin.wait();
 }
+
+#[test]
+fn ntfs_volume_flag_stops() {
+    let r = run("ntfs", "ntfs");
+    assert_eq!(r.code, 3, "{}", r.out);
+    assert!(r.out.contains("E: 드라이브를 색인"), "{}", r.out);
+    assert_eq!(r.log.lines().filter(|l| l.contains(" args ")).count(), 1, "{}", r.log);
+    assert_clean(&r);
+}

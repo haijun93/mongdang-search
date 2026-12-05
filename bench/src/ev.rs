@@ -22,6 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_IPC: u32 = WM_USER;
 const IPC_EXIT: usize = 4;
+const IS_NTFS_DRIVE_INDEXED: usize = 400;
 const IS_DB_LOADED: usize = 401;
 const IS_DB_BUSY: usize = 402;
 const COPYDATAQUERYW: usize = 2;
@@ -40,6 +41,8 @@ pub enum Stop {
     ForeignWindow,
     /// 정상 종료 뒤 다시 쓴 ini 에서 설정이 지켜지지 않았다(키 이름 목록).
     IniNotApplied(Vec<String>),
+    /// 인스턴스가 NTFS 볼륨을 색인했다고 답했다(드라이브 번호 0 = A:).
+    VolumeIndexed(u8),
     /// 같은 이름의 인스턴스가 이미 떠 있다.
     AlreadyRunning,
     /// 시간 안에 준비되지 않았다.
@@ -56,6 +59,7 @@ impl std::fmt::Display for Stop {
             Stop::Memory { mb, cap_mb } => write!(f, "전용 메모리 {mb}MB 가 상한 {cap_mb}MB 를 넘음"),
             Stop::ForeignWindow => write!(f, "인스턴스 창이 우리가 띄운 프로세스의 것이 아님"),
             Stop::IniNotApplied(k) => write!(f, "다시 쓴 설정에서 지켜지지 않은 키: {}", k.join(", ")),
+            Stop::VolumeIndexed(d) => write!(f, "인스턴스가 {}: 드라이브를 색인했다고 답함", (b'A' + d) as char),
             Stop::AlreadyRunning => write!(f, "같은 이름의 시험 인스턴스가 이미 떠 있음"),
             Stop::Timeout => write!(f, "시간 안에 준비되지 않음"),
             Stop::Exited => write!(f, "인스턴스가 먼저 끝남"),
@@ -260,6 +264,17 @@ impl Ipc {
         Ok(self.send(w, WM_IPC, IS_DB_LOADED, 0) == Some(1) && self.send(w, WM_IPC, IS_DB_BUSY, 0) == Some(0))
     }
 
+    /// ② 볼륨 색인 여부(경로 없이): 드라이브 A: ~ Z: 마다 `IS_NTFS_DRIVE_INDEXED`. 하나라도 켜져 있으면 Err.
+    pub fn no_volume_indexed(&self) -> Result<(), Stop> {
+        let Some(w) = self.window()? else { return Ok(()) };
+        for d in 0..26u8 {
+            if self.send(w, WM_IPC, IS_NTFS_DRIVE_INDEXED, d as isize).is_some_and(|r| r != 0) {
+                return Err(Stop::VolumeIndexed(d));
+            }
+        }
+        Ok(())
+    }
+
     /// ② 항목 수만(경로 없이: max_results=0 이라 답에 항목이 없다).
     pub fn count(&self) -> Result<Option<u32>, Stop> {
         Ok(self.raw("", 0)?.map(|(tot, _, _, _)| tot))
@@ -449,6 +464,7 @@ impl Guarded {
                 return Err(Stop::Memory { mb: p as u32, cap_mb: self.mem_cap_mb });
             }
         }
+        self.ipc.no_volume_indexed()?;
         let n = self.ipc.count()?;
         if let Some(n) = n {
             if n > self.ceiling {

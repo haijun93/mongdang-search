@@ -4,7 +4,7 @@
 //! 상위 100개 응답 시간과 결과 수, 새 파일 반영 시간, 메모리.
 //!
 //! everything-compare <빈 작업 폴더> [--with-everything --everything <Everything.exe>] [--everything-only]
-//!     [--index-exe <mongdang-index.exe>] [--files N] [--reps R] [--instance 이름] [--mem-cap-mb M] [--limit-s S]
+//!     [--index-exe <mongdang-index.exe>] [--files N] [--reps R] [--instance 이름] [--mem-cap-mb M] [--limit-s S] [--hires-timer]
 //!
 //! Everything 쪽이 안전 장치에 걸리면 그 인스턴스만 끝내고 임시 폴더를 지운 뒤 종료 코드 3 으로 끝난다.
 mod ev;
@@ -124,6 +124,10 @@ fn main() {
     let mem_cap: u32 = arg(&args, "--mem-cap-mb").and_then(|v| v.parse().ok()).unwrap_or(512);
     let with_ev = args.iter().any(|a| a == "--with-everything");
     let ev_only = args.iter().any(|a| a == "--everything-only");
+    // 시험: 이 프로세스의 타이머 해상도를 1ms 로(답 기다림이 타이머 한 칸(15.6ms)에 묶이는지 확인용).
+    if args.iter().any(|a| a == "--hires-timer") {
+        unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
+    }
     if work.exists() && std::fs::read_dir(&work).map(|mut d| d.next().is_some()).unwrap_or(true) {
         panic!("빈 작업 폴더를 주세요: {}", work.display());
     }
@@ -174,7 +178,8 @@ fn run_everything(src: &Path, work: &Path, tree: &Path, instance: &str, reps: us
     make_preflight(&pre);
     let want = ev::walk_count(&pre);
     {
-        let mut g = ev::Guarded::launch(src, &work.join("everything-preflight"), instance, &pre, mem_cap)?;
+        // 미리 보기는 항목 9개뿐이라 메모리 상한을 더 낮게(볼륨을 색인하기 시작하면 곧바로 넘는다).
+        let mut g = ev::Guarded::launch(src, &work.join("everything-preflight"), instance, &pre, mem_cap.min(64))?;
         let ms = g.wait_indexed(want, Duration::from_secs(60))?;
         let a = g.query("", 1000)?.ok_or(ev::Stop::Timeout)?;
         println!("everything preflight: index_ms={ms:.0} items={} (훑은 수 {want}, 모두 합성 폴더 아래)", a.total);

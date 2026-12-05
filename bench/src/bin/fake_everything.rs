@@ -6,6 +6,7 @@
 //! - `volumes`: 실제 드라이브를 색인하는 것처럼 항목 수가 계속 는다(경로 없음, 수만).
 //! - `outside`: 항목 수는 맞지만 질의 결과에 폴더 밖 경로가 하나 섞인다.
 //! - `ini_ignored`: 끝날 때 다시 쓴 ini 에서 볼륨 자동 포함을 1 로 바꿔 쓴다.
+//! - `ntfs`: 항목 수는 맞지만 `IS_NTFS_DRIVE_INDEXED`(400)에 E:(4) 를 색인했다고 답한다.
 //!
 //! 받은 명령줄·IPC 번호는 `FAKE_EVERYTHING_LOG` 파일에 줄로 덧붙인다(다시 훑기 신호를 받았는지 시험).
 #[cfg(windows)]
@@ -112,8 +113,12 @@ mod imp {
         let st = STATE.get().unwrap();
         match msg {
             WM_USER => {
-                log(&format!("ipc {w}"));
+                if w != 400 {
+                    log(&format!("ipc {w}"));
+                }
                 return match w {
+                    // E:(4) 만 '색인함'이라고 답하는 꼴.
+                    400 => isize::from(st.mode == "ntfs" && l == 4),
                     401 => 1,
                     402 => 0,
                     4 => {
