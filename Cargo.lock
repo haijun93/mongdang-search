@@ -238,6 +238,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "kfind-core",
+ "memchr",
  "quick-xml",
  "windows-sys 0.59.0",
  "zip",

@@ -100,12 +100,28 @@ fn format_from_extension_and_plain_reasons() {
     assert_eq!(Format::from_path("a.docx".as_ref()), Some(Format::Docx));
     assert_eq!(Format::from_path("a.md".as_ref()), Some(Format::Md));
     assert_eq!(Format::from_path("a.markdown".as_ref()), Some(Format::Md));
-    assert_eq!(Format::from_path("a.hwp".as_ref()), None, "HWP 5.0 은 3단계");
-    assert_eq!(Format::from_path("a.pdf".as_ref()), None);
+    // MONGSPLIT3: HWP 5.0·PDF 지원(바뀐 기대값: 2단계까지는 None).
+    assert_eq!(Format::from_path("a.hwp".as_ref()), Some(Format::Hwp));
+    assert_eq!(Format::from_path("a.pdf".as_ref()), Some(Format::Pdf));
+    assert_eq!(Format::from_path("a.doc".as_ref()), None);
     // 이유 글은 사용자에게 보일 쉬운 말이다.
-    for e in [Error::Locked, Error::Encrypted, Error::CloudOnly, Error::TooLarge("섹션 크기"), Error::Timeout, Error::Zip("x".into())] {
+    for e in [
+        Error::Locked,
+        Error::Encrypted,
+        Error::CloudOnly,
+        Error::TooLarge("섹션 크기"),
+        Error::Timeout,
+        Error::Zip("x".into()),
+        Error::Broken("OLE: FAT 사슬".into()),
+        Error::Distribution,
+        Error::ImageOnly,
+        Error::Unsupported("옛 판"),
+        Error::Crashed("exit 3".into()),
+    ] {
         let r = e.reason();
-        assert!(!r.is_empty() && !r.contains("zip") && !r.contains("XML"), "{r}");
+        assert!(!r.is_empty() && !r.contains("zip") && !r.contains("XML") && !r.contains("OLE") && !r.contains("exit"), "{r}");
+        // 자식 프로세스 응답(code)으로 되살려도 같은 상태 이름.
+        assert_eq!(Error::from_code(e.code(), "x").code(), e.code(), "{e:?}");
     }
     assert!(Error::Locked.retryable() && !Error::Encrypted.retryable());
 }

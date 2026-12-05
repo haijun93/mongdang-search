@@ -32,8 +32,13 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 mod build;
+mod cfb;
+pub mod child;
+mod hwp;
 mod hwpx;
 mod ooxml;
+mod pdf;
+pub mod synth;
 mod text;
 mod xml;
 mod zipdoc;
@@ -80,10 +85,14 @@ impl Default for Limits {
     }
 }
 
-/// 지원 형식. HWP 5.0(OLE)·PDF 는 3단계(`docs/ARCHITECTURE.md` §4.5).
+/// 지원 형식. HWP 5.0(OLE)·PDF 는 MONGSPLIT3(`docs/ARCHITECTURE.md` §4.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {
     Hwpx,
+    /// HWP 5.0(OLE 복합 파일).
+    Hwp,
+    /// 글자 있는 PDF.
+    Pdf,
     Docx,
     Xlsx,
     Pptx,
@@ -97,6 +106,8 @@ impl Format {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match ext.as_str() {
             "hwpx" => Format::Hwpx,
+            "hwp" => Format::Hwp,
+            "pdf" => Format::Pdf,
             "docx" => Format::Docx,
             "xlsx" => Format::Xlsx,
             "pptx" => Format::Pptx,
@@ -106,9 +117,20 @@ impl Format {
         })
     }
 
+    /// 해석기 결함이 프로세스를 멈출 수 있는 복잡한 이진 형식(색인 서비스는 자식 프로세스에서 읽는다).
+    pub fn binary(self) -> bool {
+        matches!(self, Format::Hwp | Format::Pdf)
+    }
+
+    /// 모든 형식(상태 응답·설정 화면용).
+    pub const ALL: [Format; 8] =
+        [Format::Hwpx, Format::Hwp, Format::Docx, Format::Xlsx, Format::Pptx, Format::Pdf, Format::Txt, Format::Md];
+
     pub fn name(self) -> &'static str {
         match self {
             Format::Hwpx => "hwpx",
+            Format::Hwp => "hwp",
+            Format::Pdf => "pdf",
             Format::Docx => "docx",
             Format::Xlsx => "xlsx",
             Format::Pptx => "pptx",
@@ -151,6 +173,16 @@ pub enum Error {
     Unsafe(String),
     /// 시간 상한.
     Timeout,
+    /// 이진 문서(OLE·HWP 레코드·PDF)의 구조가 깨짐.
+    Broken(String),
+    /// 배포용(보호) HWP: 본문이 암호화되어 있다.
+    Distribution,
+    /// 글자가 없는(스캔·그림만 있는) PDF.
+    ImageOnly,
+    /// 지원하지 않는 판·형식(이유).
+    Unsupported(&'static str),
+    /// 자식 추출 프로세스가 비정상으로 끝남(해석기 결함·메모리 상한).
+    Crashed(String),
 }
 
 impl Error {
@@ -168,6 +200,34 @@ impl Error {
             Error::CloudOnly => "온라인 전용 파일이라 내려받지 않았습니다".into(),
             Error::Unsafe(_) => "안전하지 않은 구조의 문서라 읽지 않았습니다".into(),
             Error::Timeout => "읽는 데 너무 오래 걸려 건너뛰었습니다".into(),
+            Error::Broken(_) => "문서 파일이 깨져 있어 읽지 못했습니다".into(),
+            Error::Distribution => "배포용(보호) 문서라 본문을 읽지 않았습니다".into(),
+            Error::ImageOnly => "글자가 없는 그림(스캔) 문서라 본문을 읽지 않았습니다".into(),
+            Error::Unsupported(what) => format!("지원하지 않는 문서 형식이라 본문을 읽지 않았습니다({what})"),
+            Error::Crashed(_) => "문서를 읽다가 멈춰서 건너뛰었습니다(문서가 깨졌거나 너무 큼)".into(),
+        }
+    }
+
+    /// 상태 이름 → 오류(자식 추출 프로세스의 응답을 되살릴 때). 모르는 이름은 [`Error::Crashed`].
+    pub fn from_code(code: &str, detail: &str) -> Error {
+        match code {
+            "missing" => Error::Io(std::io::Error::new(std::io::ErrorKind::NotFound, detail.to_owned())),
+            "io" => Error::Io(std::io::Error::other(detail.to_owned())),
+            "broken" => Error::Broken(detail.to_owned()),
+            "not_document" => Error::NotDocument("내용이 형식과 다름"),
+            "too_large" => Error::TooLarge(match detail {
+                d if d.contains("메모리") => "메모리",
+                _ => "크기 상한",
+            }),
+            "locked" => Error::Locked,
+            "encrypted" => Error::Encrypted,
+            "cloud_only" => Error::CloudOnly,
+            "unsafe" => Error::Unsafe(detail.to_owned()),
+            "timeout" => Error::Timeout,
+            "distribution" => Error::Distribution,
+            "image_only" => Error::ImageOnly,
+            "unsupported" => Error::Unsupported("옛 판"),
+            _ => Error::Crashed(detail.to_owned()),
         }
     }
 
@@ -184,6 +244,11 @@ impl Error {
             Error::CloudOnly => "cloud_only",
             Error::Unsafe(_) => "unsafe",
             Error::Timeout => "timeout",
+            Error::Broken(_) => "broken",
+            Error::Distribution => "distribution",
+            Error::ImageOnly => "image_only",
+            Error::Unsupported(_) => "unsupported",
+            Error::Crashed(_) => "crashed",
         }
     }
 
@@ -207,6 +272,11 @@ impl fmt::Display for Error {
             Error::CloudOnly => write!(f, "온라인 전용 파일"),
             Error::Unsafe(what) => write!(f, "안전하지 않은 문서: {what}"),
             Error::Timeout => write!(f, "시간 상한 초과"),
+            Error::Broken(what) => write!(f, "깨진 문서: {what}"),
+            Error::Distribution => write!(f, "배포용 문서"),
+            Error::ImageOnly => write!(f, "글자 없는 PDF"),
+            Error::Unsupported(what) => write!(f, "지원하지 않는 형식: {what}"),
+            Error::Crashed(what) => write!(f, "추출 프로세스 비정상 종료: {what}"),
         }
     }
 }
@@ -264,6 +334,8 @@ pub fn extract<R: Read + Seek>(format: Format, reader: R, limits: &Limits) -> Re
     let deadline = Instant::now() + limits.time;
     match format {
         Format::Hwpx => hwpx::extract(reader, limits, deadline),
+        Format::Hwp => hwp::extract(reader, limits, deadline),
+        Format::Pdf => pdf::extract(reader, limits, deadline),
         Format::Docx => ooxml::docx(reader, limits, deadline),
         Format::Xlsx => ooxml::xlsx(reader, limits, deadline),
         Format::Pptx => ooxml::pptx(reader, limits, deadline),

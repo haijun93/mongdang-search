@@ -86,3 +86,10 @@ fn cp949(bytes: &[u8]) -> Option<String> {
 fn cp949(_: &[u8]) -> Option<String> {
     None
 }
+
+/// CP949 로 풀되 맞지 않는 바이트는 버린다(PDF 한국어 EUC 글꼴).
+pub(crate) fn cp949_lossy(bytes: &[u8]) -> String {
+    cp949(bytes).unwrap_or_else(|| {
+        bytes.iter().filter(|b| b.is_ascii() && !b.is_ascii_control()).map(|&b| char::from(b)).collect()
+    })
+}

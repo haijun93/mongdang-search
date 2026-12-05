@@ -10,14 +10,17 @@ publish = false
 name = "kfind_doctext"
 
 # 실행 의존성 라이선스(허용: MIT·Apache-2.0·Unicode-3.0, 자세히는 docs/ARCHITECTURE.md):
-# zip(MIT), quick-xml(MIT), flate2(MIT/Apache-2.0, 압축 풀기 뒤편은 miniz_oxide MIT/Apache-2.0/Zlib —
+# zip(MIT), quick-xml(MIT), memchr(Unlicense/MIT), flate2(MIT/Apache-2.0, 압축 풀기 뒤편은 miniz_oxide MIT/Apache-2.0/Zlib —
 # zlib-rs 는 Zlib 단독이라 쓰지 않는다), kfind-core(저장소 안, 문장 나누기·색인 쓰기).
 [dependencies]
 kfind-core = { path = "../core" }
 quick-xml = { version = "=0.38.4", default-features = false }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2"] }
+# MONGSPLIT3: PDF 개체·스트림 끝 찾기(Unlicense OR MIT, 이미 kfind-names 가 쓰는 판).
+memchr = "2"
 
 # CP949 글 파일 풀기(Windows 코드 페이지 변환, MIT/Apache-2.0). encoding_rs(BSD-3-Clause 섞임)를 쓰지 않으려고.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Globalization"] }
+# MONGSPLIT3: 자식 추출 프로세스(작업 개체·무결성 수준).
+windows-sys = { version = "0.59", features = ["Win32_Globalization", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
