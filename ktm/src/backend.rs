@@ -441,6 +441,9 @@ pub struct Backend {
 #[derive(Default)]
 pub struct LocalDocs {
     cache: std::collections::VecDeque<(String, u64, i64, Vec<kfind_doctext::Para>)>,
+    /// MONGSPLIT3: HWP·PDF 는 앱 프로세스에서 해석하지 않고 같은 폴더의 색인 서비스 실행 파일을 자식으로 띄워 읽는다
+    /// (해석기 결함이 검색 창을 멈추지 않게). 실행 파일이 없으면 발췌를 비운다.
+    extractor: Option<kfind_doctext::child::Extractor>,
 }
 
 /// 기억하는 문서 수.
@@ -466,7 +469,19 @@ impl LocalDocs {
                     time: std::time::Duration::from_secs(2),
                     ..kfind_doctext::Limits::default()
                 };
-                let paras = kfind_doctext::extract_path(p, &limits).ok()?;
+                let format = kfind_doctext::Format::from_path(p)?;
+                let paras = if format.binary() {
+                    if self.extractor.is_none() {
+                        let exe = std::env::current_exe().ok()?.parent()?.join(mongdang_ids::INDEX_EXE);
+                        if !exe.is_file() {
+                            return None;
+                        }
+                        self.extractor = Some(kfind_doctext::child::Extractor::new(exe));
+                    }
+                    self.extractor.as_mut()?.extract(p, &limits).ok()?
+                } else {
+                    kfind_doctext::extract_path(p, &limits).ok()?
+                };
                 (path.to_owned(), size, mtime, paras)
             }
         };

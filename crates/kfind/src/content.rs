@@ -17,15 +17,24 @@
 //!
 //! 상태 기계(`content_status.state`): `idle` ↔ `indexing`(즉시 반영·밀린 작업) ↔ `paused`(배터리 절약, 밀린 작업만
 //! 멈춤) → `stopped`(서비스 멈춤). 등록 폴더 저장: 사용자 색인 폴더의 `content_roots.json`.
+//!
+//! MONGSPLIT3:
+//! - HWP·PDF(이진 형식)는 자식 프로세스(`mongdang-index.exe --extract`, [`kfind_doctext::child`])에서 읽는다. 해석기가
+//!   패닉·무한 반복·메모리 폭주를 해도 그 문서만 건너뛰고(이유: 멈춤·너무 큼·시간 초과) 서비스는 계속 돈다.
+//!   쉴 때 자식을 끝낸다. 자식 실행 파일을 못 찾으면(라이브러리로 쓰는 시험 등) 같은 상한으로 프로세스 안에서 읽는다.
+//! - 사용자 설정(`content_settings.json`): 일시정지(즉시 반영·밀린 작업 모두 멈춤, 알림은 모아 둠), 배터리 절약 모드
+//!   동작(`live_only` 기본: 저장한 파일 하나의 즉시 반영은 계속, 밀린 작업만 멈춤 / `pause_all` / `ignore`),
+//!   폴더별 마지막 갱신 시각. 전체 다시 만들기(`content_rebuild`)는 색인을 비우고 등록 폴더를 다시 훑는다.
 use crate::Result;
 use crate::doctable::{DocMeta, LevelSrc};
 use crate::pipe::{ContentDoc, Handler};
+use kfind_doctext::child::Extractor;
 use kfind_doctext::{Error as DocError, Format, Limits};
 use kfind_names::watch::{Event, RootEvents, Watcher};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -55,6 +64,8 @@ pub const IDLE_RELEASE: Duration = Duration::from_secs(5);
 const MAX_TEXT_FILE: u64 = 32 << 20;
 
 pub const ROOTS_FILE: &str = "content_roots.json";
+/// MONGSPLIT3: 사용자 설정(일시정지·배터리 모드·폴더별 마지막 갱신).
+pub const SETTINGS_FILE: &str = "content_settings.json";
 pub const SKIPPED_FILE: &str = "content_skipped.json";
 /// 문서 열쇠 머리(앱이 `ingest` 로 보낸 문서와 섞이지 않게).
 pub const KEY_PREFIX: &str = "fs:";
@@ -124,6 +135,62 @@ const ATTR_REPARSE: u32 = 0x400;
 /// 클라우드 자리 표시 폴더 속성(이런 재분석 지점 폴더는 들어간다).
 const ATTR_CLOUD_DIR: u32 = 0x0004_0000 | 0x0008_0000 | 0x0010_0000 | 0x0040_0000;
 
+/// 배터리 절약 모드일 때 본문 일꾼이 하는 일(사용자가 고름).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatteryMode {
+    /// 저장한 파일 하나의 즉시 반영은 계속하고 밀린 작업(처음 색인·다시 훑기)만 멈춘다(기본).
+    #[default]
+    LiveOnly,
+    /// 즉시 반영도 멈춘다(알림은 모아 두었다가 전원이 돌아오면 반영).
+    PauseAll,
+    /// 배터리 절약 모드를 따르지 않는다.
+    Ignore,
+}
+
+impl BatteryMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "live_only" => Some(BatteryMode::LiveOnly),
+            "pause_all" => Some(BatteryMode::PauseAll),
+            "ignore" => Some(BatteryMode::Ignore),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            BatteryMode::LiveOnly => "live_only",
+            BatteryMode::PauseAll => "pause_all",
+            BatteryMode::Ignore => "ignore",
+        }
+    }
+}
+
+/// 사용자 하나의 본문 색인 설정(`content_settings.json`).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Settings {
+    /// 사용자가 일시정지했다(즉시 반영·밀린 작업 모두 멈춤).
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub battery: BatteryMode,
+    /// 등록 폴더 → 마지막으로 문서를 색인에 넣은 시각(유닉스 밀리초).
+    #[serde(default)]
+    pub root_updated: BTreeMap<String, i64>,
+}
+
+/// 설정 바꾸기(파이프 `content_pause`·`content_battery`·`content_rebuild`).
+#[derive(Clone, Copy, Debug)]
+pub enum Control {
+    Pause(bool),
+    Battery(BatteryMode),
+    Rebuild,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
 /// 건너뛴 문서 하나.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Skip {
@@ -153,6 +220,7 @@ struct Status {
 enum Msg {
     Watch(Vec<RootEvents>),
     Roots { sid: String, roots: Vec<String>, done: Sender<()> },
+    Control { sid: String, op: Control, done: Sender<()> },
     Stop,
 }
 
@@ -166,6 +234,14 @@ pub struct Content {
     live_waiting: Arc<AtomicBool>,
     /// 배터리 절약 판정: 0 실제 값, 1 켜짐으로 봄, 2 꺼짐으로 봄(시험용).
     pub battery_override: AtomicU8,
+    /// 사용자별 설정.
+    settings: Mutex<HashMap<String, Settings>>,
+    /// 이진 문서 추출 자식 실행 파일(None 이면 프로세스 안에서 읽음).
+    extractor_exe: Mutex<Option<PathBuf>>,
+    extract_spawned: AtomicU64,
+    extract_crashes: AtomicU64,
+    /// 문서 하나 읽기 시간 상한(밀리초, 기본 30초; 시험은 줄인다).
+    doc_time_ms: AtomicU64,
 }
 
 impl Default for Content {
@@ -177,6 +253,11 @@ impl Default for Content {
             skipped: Mutex::new(HashMap::new()),
             live_waiting: Arc::new(AtomicBool::new(false)),
             battery_override: AtomicU8::new(0),
+            settings: Mutex::new(HashMap::new()),
+            extractor_exe: Mutex::new(default_extractor_exe()),
+            extract_spawned: AtomicU64::new(0),
+            extract_crashes: AtomicU64::new(0),
+            doc_time_ms: AtomicU64::new(30_000),
         }
     }
 }
@@ -188,7 +269,72 @@ pub fn battery_saver_on() -> bool {
     unsafe { GetSystemPowerStatus(&mut s) != 0 && s.SystemStatusFlag == 1 }
 }
 
+/// 기본 자식 추출 실행 파일: 지금 실행 파일이 색인 서비스면 그것, 아니면 같은 폴더의 색인 서비스(있으면).
+fn default_extractor_exe() -> Option<PathBuf> {
+    let me = std::env::current_exe().ok()?;
+    let index_exe = mongdang_ids::INDEX_EXE;
+    if me.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(index_exe)) {
+        return Some(me);
+    }
+    let sibling = me.parent()?.join(index_exe);
+    sibling.is_file().then_some(sibling)
+}
+
 impl Content {
+    /// 이진 문서 추출 자식 실행 파일을 정한다(None: 프로세스 안에서 읽음). 일꾼이 다음 문서부터 쓴다.
+    pub fn set_extractor_exe(&self, exe: Option<PathBuf>) {
+        if let Ok(mut e) = self.extractor_exe.lock() {
+            *e = exe;
+        }
+    }
+
+    /// 문서 하나 읽기 시간 상한(다음 문서부터).
+    pub fn set_doc_time(&self, d: Duration) {
+        self.doc_time_ms.store(d.as_millis().max(1) as u64, Ordering::Relaxed);
+    }
+
+    pub fn extractor_exe(&self) -> Option<PathBuf> {
+        self.extractor_exe.lock().ok().and_then(|e| e.clone())
+    }
+
+    /// 사용자 설정(없으면 기본).
+    pub fn settings(&self, sid: &str) -> Settings {
+        self.settings.lock().ok().and_then(|m| m.get(sid).cloned()).unwrap_or_default()
+    }
+
+    /// 밀린 작업을 멈출 사용자인가(일시정지, 또는 배터리 절약 중이고 배터리 모드가 따르기).
+    fn backlog_blocked(&self, sid: &str, battery: bool) -> bool {
+        let s = self.settings.lock().ok();
+        let st = s.as_ref().and_then(|m| m.get(sid));
+        st.is_some_and(|x| x.paused) || (battery && st.is_none_or(|x| x.battery != BatteryMode::Ignore))
+    }
+
+    /// 즉시 반영도 멈출 사용자인가(일시정지, 또는 배터리 절약 중이고 모드가 `pause_all`).
+    fn live_blocked(&self, sid: &str, battery: bool) -> bool {
+        let s = self.settings.lock().ok();
+        let st = s.as_ref().and_then(|m| m.get(sid));
+        st.is_some_and(|x| x.paused || (battery && x.battery == BatteryMode::PauseAll))
+    }
+
+    /// 설정 바꾸기(일꾼이 반영할 때까지 기다림, 최대 30초: 다시 만들기는 색인을 비운다).
+    pub fn control(&self, sid: &str, op: Control) -> Result<()> {
+        let tx = self.tx.lock().map_err(|_| "content poisoned")?.clone().ok_or("content worker not running")?;
+        let (done, wait) = channel();
+        tx.send(Msg::Control { sid: sid.to_owned(), op, done }).map_err(|_| "content worker stopped")?;
+        self.live_waiting.store(true, Ordering::SeqCst);
+        wait.recv_timeout(Duration::from_secs(30)).map_err(|_| "content worker busy")?;
+        Ok(())
+    }
+
+    /// 건너뛴 문서 중 `prefix`(문서 열쇠 머리) 아래 수.
+    pub(crate) fn skipped_under(&self, sid: &str, prefix: &str) -> usize {
+        self.skipped
+            .lock()
+            .ok()
+            .and_then(|m| m.get(sid).map(|s| s.range(prefix.to_owned()..).take_while(|(k, _)| k.starts_with(prefix)).count()))
+            .unwrap_or(0)
+    }
+
     fn battery_saver(&self) -> bool {
         match self.battery_override.load(Ordering::Relaxed) {
             1 => true,
@@ -281,12 +427,28 @@ impl Content {
             .unwrap_or_default();
         let skipped_count = skipped.as_ref().and_then(|m| sid.and_then(|sid| m.get(sid))).map_or(0, BTreeMap::len);
         let roots = sid.and_then(|sid| s.roots.get(sid)).cloned().unwrap_or_default();
+        let settings = sid.map(|sid| self.settings(sid)).unwrap_or_default();
+        let battery = self.battery_saver();
+        let pause_reason = if settings.paused {
+            Some("user")
+        } else if battery && settings.battery != BatteryMode::Ignore && s.state == "paused" {
+            Some("battery")
+        } else {
+            None
+        };
+        let state = if settings.paused { "paused" } else { s.state };
+        let formats: Vec<&str> = Format::ALL.iter().map(|f| f.name()).collect();
         json!({
-            "state": s.state, "roots": roots, "indexed": s.indexed, "removed": s.removed, "cloud_only": s.cloud_only,
+            "state": state, "roots": roots,
+            "paused": settings.paused, "pause_reason": pause_reason, "battery_mode": settings.battery.name(),
+            "battery_saver": battery, "root_updated": settings.root_updated,
+            "extract_children": self.extract_spawned.load(Ordering::Relaxed),
+            "extract_crashes": self.extract_crashes.load(Ordering::Relaxed),
+            "extract_isolated": self.extractor_exe().is_some(), "indexed": s.indexed, "removed": s.removed, "cloud_only": s.cloud_only,
             "backlog": s.backlog, "pending": s.pending, "scans": s.scans, "rebuilds": s.rebuilds, "batches": s.batches,
             "last_batch_ms": s.last_batch_ms, "last_error": s.last_error, "watch_errors": s.watch_errors,
             "skipped": mine, "skipped_count": skipped_count,
-            "formats": ["hwpx","docx","xlsx","pptx","txt","md"],
+            "formats": formats,
         })
     }
 }
@@ -360,6 +522,10 @@ struct Worker {
     /// 마지막으로 쓴 뒤 정리할 사용자와 그 시각.
     release: HashSet<String>,
     release_due: Option<Instant>,
+    /// 이진 문서 추출 자식(필요할 때 띄우고 쉴 때 끝냄).
+    extractor: Option<Extractor>,
+    /// 저장할 설정이 바뀐 사용자.
+    settings_dirty: HashSet<String>,
 }
 
 impl Worker {
@@ -379,7 +545,67 @@ impl Worker {
             limits: Limits { max_total_bytes: 128 << 20, ..Limits::default() },
             release: HashSet::new(),
             release_due: None,
+            extractor: None,
+            settings_dirty: HashSet::new(),
         }
+    }
+
+    fn load_settings(&self, sid: &str) {
+        let path = self.handler.root().join(sid).join(SETTINGS_FILE);
+        let st: Settings = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if let Ok(mut m) = self.content.settings.lock() {
+            m.insert(sid.to_owned(), st);
+        }
+    }
+
+    fn save_settings(&mut self) {
+        for sid in std::mem::take(&mut self.settings_dirty) {
+            let st = self.content.settings(&sid);
+            let dir = self.handler.root().join(&sid);
+            if !dir.is_dir() {
+                continue;
+            }
+            if let Ok(bytes) = serde_json::to_vec(&st) {
+                let tmp = dir.join(format!("{SETTINGS_FILE}.tmp"));
+                if std::fs::write(&tmp, bytes).is_ok() {
+                    let _ = std::fs::rename(&tmp, dir.join(SETTINGS_FILE));
+                }
+            }
+        }
+    }
+
+    fn edit_settings(&mut self, sid: &str, f: impl FnOnce(&mut Settings)) {
+        if let Ok(mut m) = self.content.settings.lock() {
+            f(m.entry(sid.to_owned()).or_default());
+        }
+        self.settings_dirty.insert(sid.to_owned());
+    }
+
+    fn on_control(&mut self, sid: &str, op: Control) {
+        match op {
+            Control::Pause(p) => self.edit_settings(sid, |s| s.paused = p),
+            Control::Battery(b) => self.edit_settings(sid, |s| s.battery = b),
+            Control::Rebuild => {
+                if let Err(e) = self.handler.content_reset(sid) {
+                    self.content.note(format!("content rebuild: {e}"));
+                }
+                if let Ok(mut s) = self.content.status.lock() {
+                    s.rebuilds += 1;
+                }
+                if let Ok(mut m) = self.content.skipped.lock() {
+                    m.insert(sid.to_owned(), BTreeMap::new());
+                }
+                self.save_skipped(sid);
+                self.edit_settings(sid, |s| s.root_updated.clear());
+                self.backlog.retain(|j| j.sid != sid);
+                self.retry.retain(|_, r| r.sid != sid);
+                self.scans.retain(|(s, _)| s != sid);
+                for r in self.roots.iter().filter(|r| r.sid == sid) {
+                    self.scans.push_back((sid.to_owned(), r.path.clone()));
+                }
+            }
+        }
+        self.save_settings();
     }
 
     /// 저장된 등록 폴더(사용자 색인 폴더마다 `content_roots.json`)와 시작 인자.
@@ -404,6 +630,7 @@ impl Worker {
             all.insert(sid, roots);
         }
         for (sid, roots) in all {
+            self.load_settings(&sid);
             self.load_skipped(&sid);
             self.check_index(&sid);
             self.apply_roots(&sid, roots, false);
@@ -539,23 +766,35 @@ impl Worker {
 
     fn run(&mut self, rx: Receiver<Msg>) {
         loop {
-            let paused = self.content.battery_saver();
-            let background = !self.scans.is_empty() || !self.backlog.is_empty();
-            let next = self
+            let battery = self.content.battery_saver();
+            let runnable = self.next_scan(battery).is_some() || self.next_job(battery).is_some();
+            let blocked_bg = (!self.scans.is_empty() || !self.backlog.is_empty()) && !runnable;
+            let c = &self.content;
+            let live_due: Option<Instant> = self
                 .pending
                 .values()
+                .filter(|p| !c.live_blocked(&p.sid, battery))
                 .map(|p| p.due)
-                .chain(self.retry.values().map(|r| r.due))
-                .chain(self.rewatch_due)
-                .chain(self.release_due)
+                .chain(self.retry.values().filter(|r| !c.live_blocked(&r.sid, battery)).map(|r| r.due))
                 .min();
-            let wait = match (background && !paused, next) {
-                (true, _) => Some(Duration::ZERO),
-                (false, Some(t)) => Some(t.saturating_duration_since(Instant::now()).min(if background { BATTERY_POLL } else { Duration::MAX })),
-                (false, None) if background => Some(BATTERY_POLL),
-                (false, None) => None,
+            let blocked_live = self.pending.values().any(|p| c.live_blocked(&p.sid, battery))
+                || self.retry.values().any(|r| c.live_blocked(&r.sid, battery));
+            let next = live_due.into_iter().chain(self.rewatch_due).chain(self.release_due).min();
+            // 멈춘 일이 있으면 전원 상태가 바뀌었는지 가끔 본다(일시정지 풀기는 메시지로 깨움).
+            let poll = (blocked_bg || blocked_live).then_some(BATTERY_POLL);
+            let wait = match (runnable, next, poll) {
+                (true, _, _) => Some(Duration::ZERO),
+                (false, Some(t), p) => Some(t.saturating_duration_since(Instant::now()).min(p.unwrap_or(Duration::MAX))),
+                (false, None, p) => p,
             };
-            self.publish(if background && paused { "paused" } else if background || !self.pending.is_empty() || !self.retry.is_empty() { "indexing" } else { "idle" });
+            let state = if runnable || live_due.is_some() {
+                "indexing"
+            } else if blocked_bg || blocked_live {
+                "paused"
+            } else {
+                "idle"
+            };
+            self.publish(state);
             let first = match wait {
                 None => rx.recv().ok(),
                 Some(d) if d.is_zero() => rx.try_recv().ok(),
@@ -575,12 +814,17 @@ impl Worker {
                         return;
                     }
                     Msg::Watch(batches) => self.on_watch(batches),
+                    Msg::Control { sid, op, done } => {
+                        self.on_control(&sid, op);
+                        let _ = done.send(());
+                    }
                     Msg::Roots { sid, roots, done } => {
                         if !self.handler.root().join(&sid).is_dir() {
                             let _ = std::fs::create_dir_all(self.handler.root().join(&sid));
                         }
                         if !self.content.skipped.lock().map(|m| m.contains_key(&sid)).unwrap_or(true) {
                             self.load_skipped(&sid);
+                            self.load_settings(&sid);
                         }
                         self.check_index(&sid);
                         self.apply_roots(&sid, roots, true);
@@ -598,26 +842,49 @@ impl Worker {
                     }
                 }
             }
-            self.live();
-            self.release_if_quiet();
-            if !self.content.battery_saver() && !self.content.live_waiting.load(Ordering::SeqCst) {
-                let _bg = Background::begin();
-                if let Some((sid, dir)) = self.scans.pop_front() {
-                    self.scan(&sid, &dir);
-                } else if !self.backlog.is_empty() {
-                    self.chunk();
+            let battery = self.content.battery_saver();
+            self.live(battery);
+            self.release_if_quiet(battery);
+            if !self.content.live_waiting.load(Ordering::SeqCst) {
+                if let Some(i) = self.next_scan(battery) {
+                    let _bg = Background::begin();
+                    if let Some((sid, dir)) = self.scans.remove(i) {
+                        self.scan(&sid, &dir);
+                    }
+                } else if self.next_job(battery).is_some() {
+                    let _bg = Background::begin();
+                    self.chunk(battery);
                 }
             }
         }
     }
 
-    /// 쓰기가 끝나고 [`IDLE_RELEASE`] 동안 할 일이 없으면 상주 메모리를 돌려준다(한 번만 깨어남).
-    fn release_if_quiet(&mut self) {
-        let busy = !self.scans.is_empty() || !self.backlog.is_empty() || !self.pending.is_empty() || !self.retry.is_empty();
-        if busy || self.release.is_empty() || self.release_due.is_none_or(|t| Instant::now() < t) {
+    /// 밀린 훑기 중 지금 할 수 있는 첫 번째.
+    fn next_scan(&self, battery: bool) -> Option<usize> {
+        self.scans.iter().position(|(sid, _)| !self.content.backlog_blocked(sid, battery))
+    }
+
+    /// 밀린 문서 중 지금 읽을 수 있는 첫 번째.
+    fn next_job(&self, battery: bool) -> Option<usize> {
+        self.backlog.iter().position(|j| !self.content.backlog_blocked(&j.sid, battery))
+    }
+
+    /// 쓰기가 끝나고 [`IDLE_RELEASE`] 동안 할 일이 없으면 상주 메모리를 돌려준다(한 번만 깨어남). 멈춘(일시정지·
+    /// 배터리) 일만 남았으면 쉬는 것으로 본다. 추출 자식도 끝낸다.
+    fn release_if_quiet(&mut self, battery: bool) {
+        let c = &self.content;
+        let busy = self.next_scan(battery).is_some()
+            || self.next_job(battery).is_some()
+            || self.pending.values().any(|p| !c.live_blocked(&p.sid, battery))
+            || self.retry.values().any(|r| !c.live_blocked(&r.sid, battery));
+        if busy || self.release_due.is_none_or(|t| Instant::now() < t) {
             return;
         }
         self.release_due = None;
+        if let Some(x) = self.extractor.as_mut() {
+            x.close();
+        }
+        self.save_settings();
         for sid in std::mem::take(&mut self.release) {
             if let Err(e) = self.handler.content_idle(&sid) {
                 self.content.note(format!("content idle: {e}"));
@@ -627,6 +894,10 @@ impl Worker {
     }
 
     fn stop(&mut self) {
+        if let Some(mut x) = self.extractor.take() {
+            x.close();
+        }
+        self.save_settings();
         if let Some(w) = self.watcher.take() {
             w.close();
         }
@@ -683,19 +954,21 @@ impl Worker {
         }
     }
 
-    /// 때가 된 즉시 반영·다시 시도.
-    fn live(&mut self) {
+    /// 때가 된 즉시 반영·다시 시도(멈춘 사용자의 알림은 그대로 모아 둔다).
+    fn live(&mut self, battery: bool) {
         let now = Instant::now();
         let mut due: Vec<(PathBuf, String, bool)> = Vec::new();
+        let content = self.content.clone();
         self.pending.retain(|p, x| {
-            if x.due <= now {
+            if x.due <= now && !content.live_blocked(&x.sid, battery) {
                 due.push((p.clone(), x.sid.clone(), x.scan_dir));
                 false
             } else {
                 true
             }
         });
-        let retry_due: Vec<PathBuf> = self.retry.iter().filter(|(_, r)| r.due <= now).map(|(p, _)| p.clone()).collect();
+        let retry_due: Vec<PathBuf> =
+            self.retry.iter().filter(|(_, r)| r.due <= now && !content.live_blocked(&r.sid, battery)).map(|(p, _)| p.clone()).collect();
         for p in retry_due {
             if let Some(r) = self.retry.get(&p) {
                 if !due.iter().any(|d| d.0 == p) {
@@ -790,8 +1063,11 @@ impl Worker {
         if key.len() > 1024 {
             return None;
         }
+        self.limits.time = Duration::from_millis(self.content.doc_time_ms.load(Ordering::Relaxed));
         let result = if matches!(format, Format::Txt | Format::Md) && st.size > MAX_TEXT_FILE {
             Err(DocError::TooLarge("글 파일 크기"))
+        } else if format.binary() {
+            self.extract_binary(path)
         } else {
             kfind_doctext::extract_path(path, &self.limits)
         };
@@ -834,12 +1110,49 @@ impl Worker {
         }
     }
 
+    /// HWP·PDF: 자식 프로세스에서 읽는다(실행 파일이 없으면 프로세스 안에서).
+    fn extract_binary(&mut self, path: &Path) -> std::result::Result<Vec<kfind_doctext::Para>, DocError> {
+        let exe = self.content.extractor_exe();
+        let Some(exe) = exe else {
+            self.extractor = None;
+            return kfind_doctext::extract_path(path, &self.limits);
+        };
+        if self.extractor.as_ref().is_none_or(|x| x.exe() != exe) {
+            self.extractor = Some(Extractor::new(exe));
+        }
+        // 쉴 때 자식을 끝내도록 정리 시각을 잡는다(건너뛴 문서만 있어 쓰기가 없어도).
+        self.release_due = Some(Instant::now() + IDLE_RELEASE);
+        let x = self.extractor.as_mut().unwrap();
+        let (spawned, crashes) = (x.spawned, x.crashes);
+        let r = x.extract(path, &self.limits);
+        self.content.extract_spawned.fetch_add(x.spawned - spawned, Ordering::Relaxed);
+        self.content.extract_crashes.fetch_add(x.crashes - crashes, Ordering::Relaxed);
+        r
+    }
+
     /// 넣기·빼기를 한 번에 커밋한다. 색인이 깨져 있으면 새로 만들고 다시 훑게 한다.
     fn apply(&mut self, sid: &str, puts: Vec<ContentDoc>, removes: Vec<String>) {
         if puts.is_empty() && removes.is_empty() {
             return;
         }
         let (n_put, n_rm) = (puts.len() as u64, removes.len() as u64);
+        // 폴더별 마지막 갱신 시각.
+        if !puts.is_empty() {
+            let touched: Vec<String> = self
+                .roots
+                .iter()
+                .filter(|r| r.sid == sid && puts.iter().any(|d| d.key.starts_with(&dir_prefix(&r.path))))
+                .map(|r| r.path.to_string_lossy().into_owned())
+                .collect();
+            if !touched.is_empty() {
+                let now = now_ms();
+                self.edit_settings(sid, |s| {
+                    for t in touched {
+                        s.root_updated.insert(t, now);
+                    }
+                });
+            }
+        }
         // 즉시 반영(문서 몇 개)은 합치기를 미뤄 저장 → 검색 시간을 짧게 둔다(쉴 때 합친다).
         let merge = puts.len() + removes.len() > 16;
         self.release.insert(sid.to_owned());
@@ -937,11 +1250,11 @@ impl Worker {
     }
 
     /// 밀린 작업 한 묶음(문서 수·시간 상한, 즉시 반영 알림이 오면 끊는다). 사용자마다 한 번 커밋.
-    fn chunk(&mut self) {
+    fn chunk(&mut self, battery: bool) {
         let started = Instant::now();
         let mut by_sid: BTreeMap<String, Vec<ContentDoc>> = BTreeMap::new();
         let mut n = 0;
-        while let Some(job) = self.backlog.pop_front() {
+        while let Some(job) = self.next_job(battery).and_then(|i| self.backlog.remove(i)) {
             // 그사이 또 바뀌었으면 새 상태로 읽는다. 없어졌으면 건너뛴다(훑기·알림이 뺀다).
             let Ok(m) = std::fs::metadata(&job.path) else { continue };
             let st = stat(&m);

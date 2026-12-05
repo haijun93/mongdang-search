@@ -25,4 +25,4 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Securit
 tempfile = "3"
 # MONGSPLIT2: 합성 문서(doctext 시험 도우미) 만들기.
 zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2"] }
-windows-sys = { version = "0.59", features = ["Win32_System_ProcessStatus", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.59", features = ["Win32_System_ProcessStatus", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp"] }

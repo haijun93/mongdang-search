@@ -146,8 +146,19 @@ pub enum Request {
     ContentRoots {
         roots: Vec<String>,
     },
-    /// MONGSPLIT2: 본문 일꾼 상태(진행·건너뛴 문서와 이유).
+    /// MONGSPLIT2: 본문 일꾼 상태(진행·건너뛴 문서와 이유). MONGSPLIT3: 폴더별 문서 수·건너뜀 수·마지막 갱신(`root_info`),
+    /// 일시정지·배터리 모드.
     ContentStatus {},
+    /// MONGSPLIT3: 본문 색인 일시정지(true)·재개(false). 멈춘 동안의 변경 알림은 모아 두었다가 재개 때 반영한다.
+    ContentPause {
+        paused: bool,
+    },
+    /// MONGSPLIT3: 배터리 절약 모드일 때 동작(`live_only` 기본·`pause_all`·`ignore`).
+    ContentBattery {
+        mode: String,
+    },
+    /// MONGSPLIT3: 본문 색인 전체 다시 만들기(색인을 비우고 등록 폴더를 처음부터 다시 훑는다).
+    ContentRebuild {},
 }
 
 /// 본문 일꾼이 넣을 문서 하나.
@@ -483,6 +494,20 @@ impl Handler {
         self.indices.lock().map_err(|_| "index registry poisoned")?.remove(sid);
         Ok(())
     }
+    /// MONGSPLIT3: 사용자 본문 색인을 비운 새 색인으로 바꾼다(전체 다시 만들기).
+    pub(crate) fn content_reset(&self, sid: &str) -> Result<()> {
+        let dir = self.root.join(sid);
+        std::fs::create_dir_all(&dir)?;
+        self.indices.lock().map_err(|_| "index registry poisoned")?.remove(sid);
+        self.stores.lock().map_err(|_| "store registry poisoned")?.remove(sid);
+        match std::fs::remove_file(dir.join(crate::doctable::FILE_NAME)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        drop(Writer::create(&dir, Default::default())?);
+        Ok(())
+    }
     /// 사용자 색인이 깨졌는지 보고, 깨졌으면 비운 새 색인으로 바꾼다(문서 표도 비움). 새로 만들었으면 true.
     pub(crate) fn content_check(&self, sid: &str) -> Result<bool> {
         let dir = self.root.join(sid);
@@ -802,27 +827,73 @@ impl Handler {
             Request::NamesBuild { roots } => self.names.build(roots),
             Request::NamesStatus {} => self.names.status(),
             Request::ContentRoots { roots } => {
-                let allowed = if self.mode == "service" {
-                    // 서비스(SYSTEM)는 그 사용자 프로필 안 폴더만 읽는다(다른 사용자 파일을 대신 읽지 않게).
-                    Some(PathBuf::from(
-                        crate::names::profile_path(sid).ok_or("user profile unknown: content roots refused")?,
-                    ))
-                } else {
-                    // 사용자 모드 서비스는 띄운 사용자의 권한으로 읽으므로 그 사용자만 정할 수 있다.
-                    if current_sid()? != sid {
-                        return Err("content roots: only the user running the service may set them".into());
-                    }
-                    None
-                };
+                let allowed = self.content_owner(sid)?;
                 let roots = crate::content::validate_roots(&roots, allowed.as_deref())?;
                 if !self.content.running() {
                     return Err("content worker not running".into());
                 }
                 self.content.set_roots(sid, roots)?;
-                Ok(self.content.status_json(Some(sid)))
+                Ok(self.content_status(sid))
             }
-            Request::ContentStatus {} => Ok(self.content.status_json(Some(sid))),
+            Request::ContentStatus {} => Ok(self.content_status(sid)),
+            Request::ContentPause { paused } => {
+                self.content_owner(sid)?;
+                self.content.control(sid, crate::content::Control::Pause(paused))?;
+                Ok(self.content_status(sid))
+            }
+            Request::ContentBattery { mode } => {
+                self.content_owner(sid)?;
+                let mode = crate::content::BatteryMode::parse(&mode).ok_or("battery mode must be live_only, pause_all or ignore")?;
+                self.content.control(sid, crate::content::Control::Battery(mode))?;
+                Ok(self.content_status(sid))
+            }
+            Request::ContentRebuild {} => {
+                self.content_owner(sid)?;
+                self.content.control(sid, crate::content::Control::Rebuild)?;
+                Ok(self.content_status(sid))
+            }
         }
+    }
+    /// 본문 색인 설정을 바꿀 수 있는 사용자인지 보고, 등록할 수 있는 폴더 범위를 돌려준다
+    /// (서비스: 그 사용자 프로필 안, 사용자 모드: 제한 없음이지만 서비스를 띄운 사용자만).
+    fn content_owner(&self, sid: &str) -> Result<Option<PathBuf>> {
+        if self.mode == "service" {
+            // 서비스(SYSTEM)는 그 사용자 프로필 안 폴더만 읽는다(다른 사용자 파일을 대신 읽지 않게).
+            Ok(Some(PathBuf::from(crate::names::profile_path(sid).ok_or("user profile unknown: content roots refused")?)))
+        } else {
+            // 사용자 모드 서비스는 띄운 사용자의 권한으로 읽으므로 그 사용자만 정할 수 있다.
+            if current_sid()? != sid {
+                return Err("content roots: only the user running the service may set them".into());
+            }
+            Ok(None)
+        }
+    }
+    /// 본문 일꾼 상태 + 폴더별 문서 수·건너뜀 수·마지막 갱신(설정 화면용).
+    pub fn content_status(&self, sid: &str) -> Value {
+        let mut v = self.content.status_json(Some(sid));
+        let updated = self.content.settings(sid).root_updated;
+        let roots: Vec<String> = v["roots"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(str::to_owned)).collect();
+        let info: Vec<Value> = roots
+            .iter()
+            .map(|r| {
+                let mut prefix = crate::content::doc_key(std::path::Path::new(r));
+                if !prefix.ends_with('\\') {
+                    prefix.push('\\');
+                }
+                let docs = self.content_count_under(sid, &prefix).unwrap_or(0);
+                json!({"path": r, "docs": docs, "skipped": self.content.skipped_under(sid, &prefix), "updated_ms": updated.get(r)})
+            })
+            .collect();
+        v["root_info"] = Value::Array(info);
+        v
+    }
+    /// 문서 표에서 `prefix` 아래 문서 수.
+    pub(crate) fn content_count_under(&self, sid: &str, prefix: &str) -> Result<usize> {
+        let Some(store) = self.store(sid, false)? else {
+            return Ok(0);
+        };
+        let s = store.lock().map_err(|_| "store poisoned")?;
+        Ok(s.table.iter_after(Some(prefix)).take_while(|(k, _)| k.starts_with(prefix)).count())
     }
     #[allow(clippy::too_many_arguments)]
     fn query(

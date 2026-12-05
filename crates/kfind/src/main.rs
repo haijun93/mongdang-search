@@ -12,6 +12,10 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let command = args.first().and_then(|s| s.to_str()).unwrap_or("--help");
+    // MONGSPLIT3: 이진 문서(HWP·PDF) 추출 자식 프로세스(색인 서비스가 띄운다).
+    if command == kfind_doctext::child::EXTRACT_ARG {
+        std::process::exit(kfind_doctext::child::serve());
+    }
     if command == "--service" {
         return kfind::service::dispatch();
     }
