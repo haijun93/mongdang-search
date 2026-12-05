@@ -102,12 +102,23 @@ pub struct Writer {
     dirty: bool,
     /// 진행 중인 합치기의 새 조각 번호.
     merging: Option<u64>,
-    /// 주제 빈도 순위표 (SEMI3).
+    /// 주제 빈도 순위표 (SEMI3). [`Writer::open_deferred`] 로 열었으면 저장할 때(또는 [`Writer::topics_mut`])까지
+    /// 읽지 않으므로 그 전에는 비어 있다.
     pub topics: TopicTable,
     /// MONGSPLIT2: 커밋마다 주제표(`topics.bin`)를 다시 쓰지 않고 [`Writer::save_topics`]·버릴 때 쓴다.
     defer_topics: bool,
     /// 미룬 주제표 변경이 있다.
     topics_dirty: bool,
+    /// MONGSPLIT3: 주제표를 파일에서 읽었는가. 안 읽었으면 바뀜을 [`TopicOp`] 로 모아 두었다가 저장할 때 적용한다
+    /// (쉰 뒤 첫 저장에서 3만 문서 주제표 40MB 를 읽지 않는다).
+    topics_loaded: bool,
+    topic_ops: Vec<TopicOp>,
+}
+
+/// 읽기 전 주제표에 할 일(차례대로 적용).
+enum TopicOp {
+    Add { doc_id: u64, date: i64, folder: String, title: Vec<String>, body: Vec<String> },
+    Remove(u64),
 }
 
 /// 쓰는 쪽이 방금 쓴 조각을 연다: 메모리 사본이 있으면 그것으로(새 파일을 디스크에서 다시 열고 매핑하는 비용이
@@ -152,7 +163,18 @@ impl Writer {
     pub fn open(dir: &Path, opts: WriterOptions) -> Result<Writer> {
         guard(|| {
             let lock = Self::lock(dir)?;
-            Self::open_locked(dir, lock, opts)
+            Self::open_locked(dir, lock, opts, false)
+        })
+    }
+
+    /// MONGSPLIT3: [`Writer::open`] 과 같되 주제표 저장을 미루고([`Writer::set_defer_topics`]), 주제표 파일도 저장할
+    /// 때까지 읽지 않는다(본문 일꾼의 즉시 반영용: 쓰기 쪽 열기가 주제표 크기에 비례하지 않음).
+    pub fn open_deferred(dir: &Path, opts: WriterOptions) -> Result<Writer> {
+        guard(|| {
+            let lock = Self::lock(dir)?;
+            let mut w = Self::open_locked(dir, lock, opts, true)?;
+            w.defer_topics = true;
+            Ok(w)
         })
     }
 
@@ -166,7 +188,7 @@ impl Writer {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }
-            Self::open_locked(dir, lock, opts)
+            Self::open_locked(dir, lock, opts, false)
         })
     }
 
@@ -180,10 +202,12 @@ impl Writer {
         }
     }
 
-    fn open_locked(dir: &Path, lock: File, opts: WriterOptions) -> Result<Writer> {
+    fn open_locked(dir: &Path, lock: File, opts: WriterOptions, lazy_topics: bool) -> Result<Writer> {
         let (manifest, segs) = load_views(dir, &[])?;
         let docs = index_docs(&manifest, &segs)?;
-        let topics = TopicTable::load(dir).unwrap_or_default();
+        // 새로 만든 색인(목록 없음)은 빈 주제표가 맞으므로 읽은 것으로 본다.
+        let fresh = !dir.join(MANIFEST_NAME).is_file();
+        let topics = if lazy_topics && !fresh { TopicTable::default() } else { TopicTable::load(dir).unwrap_or_default() };
         let w = Writer {
             dir: dir.to_path_buf(),
             _lock: lock,
@@ -199,6 +223,8 @@ impl Writer {
             topics,
             defer_topics: false,
             topics_dirty: false,
+            topics_loaded: !lazy_topics || fresh,
+            topic_ops: Vec::new(),
         };
         w.collect_garbage();
         Ok(w)
@@ -236,7 +262,11 @@ impl Writer {
             existed = true;
         }
         if existed {
-            self.topics.remove_document(doc_id);
+            if self.topics_loaded {
+                self.topics.remove_document(doc_id);
+            } else {
+                self.topic_ops.push(TopicOp::Remove(doc_id));
+            }
         }
         Ok(existed)
     }
@@ -300,7 +330,11 @@ impl Writer {
 
         guard(|| {
             self.remove_existing(doc_id)?;
-            self.topics.add_document(doc_id, date, folder, title_terms, body_terms);
+            if self.topics_loaded {
+                self.topics.add_document(doc_id, date, folder, title_terms, body_terms);
+            } else {
+                self.topic_ops.push(TopicOp::Add { doc_id, date, folder, title: title_terms, body: body_terms });
+            }
             if !doc.sent_end.is_empty() {
                 self.pending_sentences += doc.sent_end.len();
                 self.pending_ix.insert(doc_id, self.pending.len());
@@ -362,6 +396,7 @@ impl Writer {
         if self.defer_topics {
             self.topics_dirty = true;
         } else {
+            self.topics_mut();
             self.topics.save(&self.dir)?;
             self.topics_dirty = false;
         }
@@ -380,10 +415,29 @@ impl Writer {
     /// 미룬 주제표를 지금 저장한다(바뀐 것이 없으면 아무것도 안 함).
     pub fn save_topics(&mut self) -> Result<()> {
         if self.topics_dirty {
+            self.topics_mut();
             self.topics.save(&self.dir)?;
             self.topics_dirty = false;
         }
         Ok(())
+    }
+
+    /// 주제표(늦게 읽기로 열었으면 지금 파일을 읽고 모아 둔 바뀜을 적용한다).
+    pub fn topics_mut(&mut self) -> &mut TopicTable {
+        if !self.topics_loaded {
+            let mut t = TopicTable::load(&self.dir).unwrap_or_default();
+            for op in self.topic_ops.drain(..) {
+                match op {
+                    TopicOp::Add { doc_id, date, folder, title, body } => t.add_document(doc_id, date, folder, title, body),
+                    TopicOp::Remove(id) => {
+                        t.remove_document(id);
+                    }
+                }
+            }
+            self.topics = t;
+            self.topics_loaded = true;
+        }
+        &mut self.topics
     }
 
     /// 목록에 없는 조각 파일과 남은 임시 파일을 지운다. 다른 프로세스가 매핑 중이라 못 지우면 다음 커밋 때 다시 시도한다.

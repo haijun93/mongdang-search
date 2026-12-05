@@ -491,6 +491,14 @@ impl Handler {
             }
             s.writer = None;
         }
+        // MONGSPLIT3: 문서 표도 놓는다(다음 쓰기·질의가 다시 읽는다: 위치가 곁 파일로 빠져 3만 문서 표 읽기는 수십 ms).
+        // 다른 요청이 지금 쓰고 있으면(참조가 더 있으면) 그대로 둔다.
+        {
+            let mut stores = self.stores.lock().map_err(|_| "store registry poisoned")?;
+            if stores.get(sid).is_some_and(|s| Arc::strong_count(s) == 1) {
+                stores.remove(sid);
+            }
+        }
         self.indices.lock().map_err(|_| "index registry poisoned")?.remove(sid);
         Ok(())
     }
@@ -613,7 +621,8 @@ impl Handler {
     fn writer<'a>(&self, sid: &str, store: &'a mut Store) -> Result<&'a mut Writer> {
         if store.writer.is_none() {
             let dir = self.root.join(sid);
-            let w = match Writer::open(&dir, Default::default()) {
+            // MONGSPLIT3: 주제표는 저장할 때까지 읽지 않는다(쓰기 쪽 열기가 문서 수에 비례하지 않게).
+            let w = match Writer::open_deferred(&dir, Default::default()) {
                 Ok(w) => w,
                 Err(
                     e @ (kfind_core::Error::FormatVersion { .. }

@@ -833,8 +833,9 @@ pub struct Index {
     ranks: OnceLock<StaticRank>,
     /// 질의 이력 캐시(켜면). 세대가 바뀌어도(`reload`) 같은 것을 쓴다.
     cache: Option<Arc<Mutex<QueryCache>>>,
-    /// 주제 빈도 순위표 (SEMI3).
-    pub topics: Arc<Mutex<TopicTable>>,
+    /// 주제 빈도 순위표 (SEMI3). MONGSPLIT3: 처음 쓸 때 읽는다(본문 질의는 주제 점수를 쓰지 않으면 읽지 않음 →
+    /// 열기·쉰 뒤 첫 질의가 주제표 크기에 비례하지 않고, 읽는 쪽 상주 메모리도 줄어든다).
+    topics: Arc<OnceLock<Mutex<TopicTable>>>,
     /// MONGSPLIT2: 읽은 주제표 파일의 (크기, 고친 시각). `reload` 때 같으면 다시 읽지 않는다.
     topics_stamp: Option<(u64, Option<std::time::SystemTime>)>,
 }
@@ -916,13 +917,13 @@ impl Index {
         dir: &Path,
         manifest: Manifest,
         segs: Vec<Arc<Segment>>,
-        reuse: Option<(Arc<Mutex<TopicTable>>, Option<(u64, Option<std::time::SystemTime>)>)>,
+        reuse: Option<(Arc<OnceLock<Mutex<TopicTable>>>, Option<(u64, Option<std::time::SystemTime>)>)>,
     ) -> Index {
         let views = segs.into_iter().zip(manifest.segs).map(|(seg, e)| SegView { seg, deleted: e.deleted, doc_deleted: e.doc_deleted }).collect();
         let stamp = topics_stamp(dir);
         let topics = match reuse {
             Some((t, old)) if old.is_some() && old == stamp => t,
-            _ => Arc::new(Mutex::new(TopicTable::load(dir).unwrap_or_default())),
+            _ => Arc::new(OnceLock::new()),
         };
         Index { dir: dir.to_path_buf(), generation: manifest.generation, views, ranks: OnceLock::new(), cache: None, topics, topics_stamp: stamp }
     }
@@ -2301,15 +2302,28 @@ impl Index {
         })
     }
 
+    /// 주제표(처음 부를 때 읽는다).
+    fn topics(&self) -> std::sync::MutexGuard<'_, TopicTable> {
+        self.topics
+            .get_or_init(|| Mutex::new(TopicTable::load(&self.dir).unwrap_or_default()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 주제표를 이미 읽었는가(측정·시험용).
+    pub fn topics_loaded(&self) -> bool {
+        self.topics.get().is_some()
+    }
+
     /// 단어의 IDF 값을 조회한다 (SEMI3).
     pub fn idf(&self, term: &str) -> f32 {
-        let t = self.topics.lock().unwrap_or_else(|e| e.into_inner());
+        let t = self.topics();
         t.idf(term)
     }
 
     /// 문서와 검색어의 주제 점수 계산 (드문 말 일치 가산, 흔한 말 가산 낮춤).
     pub fn topic_match_score(&self, hit: &DocHit, words: &[QueryWord]) -> f32 {
-        let t = self.topics.lock().unwrap_or_else(|e| e.into_inner());
+        let t = self.topics();
         let mut s = 0.0f32;
         if let Some(entry) = t.doc_entries.get(&hit.doc_id) {
             for w in words {
@@ -2334,31 +2348,31 @@ impl Index {
 
     /// 기능 1: 자동 완성 (빈도순).
     pub fn autocomplete(&self, prefix: &str, limit: usize) -> Vec<TopicItem> {
-        let mut t = self.topics.lock().unwrap_or_else(|e| e.into_inner());
+        let mut t = self.topics();
         t.autocomplete(prefix, limit)
     }
 
     /// 기능 2: 빈 검색어 첫 화면 주제 1~10위.
     pub fn top_topics(&self, limit: usize) -> Vec<TopicItem> {
-        let mut t = self.topics.lock().unwrap_or_else(|e| e.into_inner());
+        let mut t = self.topics();
         t.top_topics(limit)
     }
 
     /// 기능 3: `;` 관련어 추천 (교집합 개수).
     pub fn related_topics(&self, word: &str, limit: usize) -> Vec<RelatedTopic> {
-        let t = self.topics.lock().unwrap_or_else(|e| e.into_inner());
+        let t = self.topics();
         t.related_topics(word, limit)
     }
 
     /// 기능 4: 기간별 급증 주제 (시간 비트맵/날짜 기반).
     pub fn trending_topics(&self, start_date: i64, end_date: i64, limit: usize) -> Vec<TrendingTopic> {
-        let t = self.topics.lock().unwrap_or_else(|e| e.into_inner());
+        let t = self.topics();
         t.trending_topics(start_date, end_date, limit)
     }
 
     /// 기능 5: 폴더 대표 주제.
     pub fn folder_topics(&self, folder: &str, limit: usize) -> Vec<TopicItem> {
-        let t = self.topics.lock().unwrap_or_else(|e| e.into_inner());
+        let t = self.topics();
         t.folder_topics(folder, limit)
     }
 }

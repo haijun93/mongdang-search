@@ -45,3 +45,48 @@ fn deferred_topics_are_saved_later_and_reload_still_finds_new_documents() {
     drop(index);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// MONGSPLIT3: `open_deferred` 쓰기 쪽은 주제표를 저장할 때까지 읽지 않고(바뀜을 모아 둠), 저장한 결과는 처음부터
+/// 읽어 바로 고친 것과 같다. 읽는 쪽은 주제 기능을 처음 쓸 때 주제표를 읽는다.
+#[test]
+fn lazily_loaded_topics_match_eager_updates() {
+    let root = std::env::temp_dir().join(format!("mongsplit3-topic-lazy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (eager, lazy) = (root.join("eager"), root.join("lazy"));
+    for dir in [&eager, &lazy] {
+        let mut w = Writer::create(dir, WriterOptions::default()).unwrap();
+        for i in 0..40 {
+            add(&mut w, i, &format!("공영주차장 확충 계획 {i}"));
+        }
+        w.commit().unwrap();
+    }
+    let ops = |w: &mut Writer| {
+        add(w, 100, "하천 정비 사업 보고");
+        add(w, 3, "마을버스 노선 개편 계획");
+        w.delete_document(5).unwrap();
+        add(w, 100, "하천 정비 사업 최종 보고");
+        w.commit().unwrap();
+    };
+    let mut a = Writer::open(&eager, WriterOptions::default()).unwrap();
+    ops(&mut a);
+    drop(a);
+    let mut b = Writer::open_deferred(&lazy, WriterOptions::default()).unwrap();
+    assert_eq!(b.topics.total_docs, 0, "열 때 주제표를 읽지 않는다");
+    ops(&mut b);
+    assert_eq!(b.topics.total_docs, 0, "커밋해도 읽지 않는다(바뀜만 모음)");
+    b.save_topics().unwrap();
+    assert!(b.topics.total_docs > 0);
+    drop(b);
+    let ta = std::fs::read(eager.join("topics.bin")).unwrap();
+    let tb = std::fs::read(lazy.join("topics.bin")).unwrap();
+    let (x, y) = (kfind_core::TopicTable::from_bytes(&ta).unwrap(), kfind_core::TopicTable::from_bytes(&tb).unwrap());
+    assert_eq!((x.total_docs, &x.stats, &x.doc_entries), (y.total_docs, &y.stats, &y.doc_entries));
+    // 읽는 쪽: 열기·검색은 주제표를 읽지 않고, 주제 기능을 처음 쓸 때 읽는다.
+    let index = Index::open(&lazy).unwrap();
+    assert!(!index.topics_loaded());
+    assert_eq!(index.search("하천 정비", &SearchOptions::default()).unwrap().total_docs, 1);
+    assert!(!index.topics_loaded());
+    assert!(!index.top_topics(5).is_empty());
+    assert!(index.topics_loaded());
+    let _ = std::fs::remove_dir_all(&root);
+}
