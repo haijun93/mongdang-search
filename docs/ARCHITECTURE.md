@@ -84,8 +84,9 @@
 | 2 | DOCX | zip + `word/document.xml` 의 `w:p`/`w:t`, 위계는 `w:pStyle`(Title·제목 N·`styles.xml` 개요 수준)·`w:outlineLvl` | 같음 | **2단계 완료** |
 | 3 | HWP 5.0 | OLE 복합 문서 → `BodyText/Section{N}` 스트림(raw deflate) → 레코드(`HWPTAG_PARA_TEXT`, UTF-16LE·제어 문자) | 자체 OLE 읽기(`cfb.rs`) + `flate2` + 자체 레코드 해석 | **3단계 완료**(§4.7) |
 | 4 | PDF | 쪽별 글 추출(ToUnicode CMap), 위계는 글자 크기 순위 | 자체 해석기(`pdf.rs`) + `flate2`·`memchr` | **3단계 완료**(§4.7) |
-| 5 | TXT·MD(CSV 는 아직) | 인코딩 판정(UTF-8·UTF-16 BOM·CP949), MD 는 `#` 제목 → 위계 | 표준 라이브러리 + CP949 는 Windows `MultiByteToWideChar(949)`(`windows-sys` MIT/Apache-2.0, `encoding_rs` 를 쓰지 않음) | **2단계 완료** |
+| 5 | TXT·MD·CSV(4단계) | 인코딩 판정(UTF-8·UTF-16 BOM·CP949), MD 는 `#` 제목 → 위계 | 표준 라이브러리 + CP949 는 Windows `MultiByteToWideChar(949)`(`windows-sys` MIT/Apache-2.0, `encoding_rs` 를 쓰지 않음) | **2단계 완료** |
 | 6 | XLSX·PPTX | zip + `sharedStrings`·시트(행마다 문단, 위치 `시트 N행`) / `ppt/slides/slide*.xml` 의 `a:t`(제목 자리 → 위계 0·1, 위치 `슬라이드 N`) | `zip`, `quick-xml` | **2단계 완료**(앞당김) |
+| 7 | RTF·ODT·HTML·EPUB | 제어어 흘려 읽기 / `content.xml` / 너그러운 토큰 읽기 / container → OPF spine → 장 XHTML | 자체 + `zip`, `quick-xml`, `memchr` | **5단계 완료** |
 
 제외: 배포용(암호화) HWP, 암호 걸린 문서, 이미지 속 글(OCR). 못 읽은 문서는 파일명 색인에만 남고, 이유를 상태에 적는다
 (`content_status.skipped[].reason`: "암호가 걸린 문서라 본문을 읽지 않았습니다", "문서 파일이 깨져 있어 읽지 못했습니다",
@@ -192,7 +193,8 @@ kfind 의 위계 코드는 이 값을 **쓰기만** 한다(`Order::Hierarchy`: �
 | 1(완료) | 독립 빌드·식별자·연동 분리, HWPX 최소 추출, 설계 | 이 문서, 시험 통과 |
 | 2(완료, MONGSPLIT2) | 서비스 안 본문 일꾼(감시·증분·즉시 반영·잠김·온라인 전용), HWPX 개요 위계, DOCX, TXT·MD, XLSX·PPTX(위치 포함), 안전한 zip·XML | 저장 → 검색 0.40초(3만), 유휴 CPU 0% — **달성**. 원본 규칙 대조 시험은 남음 |
 | 3(완료, MONGSPLIT3) | HWP 5.0(OLE), PDF, 자식 추출, 설정 화면, 메모리, 위계 사례표 | 합성 HWP·PDF 시험, 쉴 때 전용 11MB·쉰 뒤 첫 저장 0.4초 — **달성**. 원본 규칙 대조·CSV 는 남음 |
-| 4 | 원본 규칙 대조, CSV, HWP 쪽 위치, Everything 실측 비교 | MONGSPLIT3 결과 §6 |
+| 4(완료, MONGSPLIT4) | CSV, HWP 쪽 위치, Everything 실측 비교(폴더 색인 방식) | MONGSPLIT4 결과 |
+| 5(완료, MONGSPLIT5) | 파일명 메모리(경로 표)·새 파일 첫 반영, 주제표 일지, RTF·ODT·HTML·EPUB, 통합 보기 평가표, NTFS 합성 시험, 설치 보강 | MONGSPLIT5 결과 §6 |
 
 ### 4.6 3단계 설계 갱신: HWP 5.0·PDF(MONGSPLIT2 에서 설계만)
 
@@ -268,6 +270,32 @@ HWPX·OOXML 도 같은 경로를 쓸 수 있게 하되, 첫 단계는 HWP·PDF �
   (관리자) 설치는 다루지 않는다. Inno Setup 을 고른 까닭: 설치 프로그램 배포에 조건이 거의 없는 자체 무료 라이선스이고
   (WiX 는 MS-RL), 스크립트 하나로 사용자 설치·작업 선택·제거 질문을 짧게 쓸 수 있다. 검사는 `installer/check_installer.py`
   (ISCC 컴파일만, 정적 규칙, 가짜 설치 폴더 흉내 — 실제 설치는 하지 않음).
+
+### 4.9 5단계(MONGSPLIT5)
+
+- **파일명 색인 메모리(사용자 모드)**: 경로 표 `kfind_names::LiveTree` 가 폴더마다 이름 사본(소문자 `Box<str>`)을 든 해시 표였다
+  (합성 10만 항목에서 전용 +9.8MB, 330만에서 +296MB). 지금은 레코드 번호로 바로 찾는 칸 배열(부모·이름 해시 30비트·첫 자식·
+  형제 앞뒤, 20바이트)과 (부모, 이름 해시) → 레코드 번호 열린 주소 표(선형 탐사, 뒤로 당겨 지우기)만 둔다. 해시가 맞은 후보는
+  색인의 이름(`NameSource`, 서비스는 `RwLock<Option<Names>>` 를 확인 한 번 동안만 읽기 잠금)과 이번 묶음에 새로 붙인 이름
+  (`pending`)으로 확인하므로 해시 충돌에도 정확하다(모든 해시를 같게 만든 시험). 앞 묶음의 `Op` 를 색인에 반영한 뒤 다음
+  묶음을 부른다는 계약(예전부터 번호 다시 쓰기에 필요했던 것)을 문서로 적었다.
+- **쉴 때 힙 돌려주기**(`crates/kfind/src/memtrim.rs`): 파일명 질의·변경 반영이 `touch` 하고, 2초 조용하면 한 번
+  `HeapCompact` + `HeapOptimizeResources`. 만들기·기본판 다시 만들기 뒤에도 곧바로. 쉴 때 CPU 0%(조건 변수 대기).
+- **새 파일 첫 반영**(`watch.rs` `wait_lead`): 앞 묶음 뒤 1초 넘게 조용하다가 온 첫 알림은 10ms 조용하면(늦어도 50ms) 바로
+  반영하고, 그 뒤 1초 안에 이어 오는 알림은 예전 창(300ms·1초)으로 묶는다.
+- **주제표 바뀜 일지**(`kfind-core` `topic.rs` `topics.log`): 늦게 읽기 쓰기 쪽의 `save_topics` 는 바닥 파일이 4MB 이상이면
+  바뀐 문서(`TopicChange`)만 덧붙인다(머리 = 바닥 해시, 기록마다 길이·FNV). 읽기는 바닥 + 일지. 일지가 바닥의 1/4 을 넘으면 한
+  번 합친다. 옛 바닥의 일지·깨진 끝은 버린다. 읽는 쪽 `reload` 표지에 일지 크기를 더했다.
+- **형식**: RTF(`rtf.rs`)·ODT(`odt.rs`)·HTML(`html.rs`)·EPUB(`epub.rs`). 외부 크레이트를 더하지 않았다. HTML·EPUB 장은 XML
+  해석기 대신 너그러운 토큰 읽기(DOCTYPE·개체 확장 없음), ODT·EPUB 꾸러미는 기존 안전한 zip·XML. 위계·위치 규칙은
+  `docs/HIERARCHY_RULES.md` §2·§4-2.
+- **통합 보기**: 같은 문서가 아래 단에도 나오면 이긴 줄에 단 표시와 근거 문단을 합친다. 미리보기는 질의 낱말을 모두 품은
+  문단을 고르고(근거가 파일 이름을 되풀이하는 제목이거나 낱말 일부만 품을 때), 순위·단은 바꾸지 않는다. 평가표
+  `ktm/tests/unified_quality.rs`(합성 문서 44개·질의 30개).
+- **NTFS 경로 시험**: `ntfs.rs` 의 열거 되풀이(`enum_loop`)·USN 출력 풀기(`decode_usn_output`)·항목 넣기(`push_enum_record`)를
+  장치 없이 나눠 합성 바이트로 시험한다. 다음 시작 번호가 앞으로 가지 않는 열거는 멈춘다.
+- **설치 프로그램**: 단축키 충돌 안내·색인만/모두/남기기·이 사용자의 사용자 모드 색인 끄기. 서명·서비스 모드는
+  `docs/INSTALLER_DESIGN.md`.
 
 ## 5. 시험 격리
 
