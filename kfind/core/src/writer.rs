@@ -10,7 +10,7 @@ use crate::fold::fold_into;
 use crate::index::load_views;
 use crate::manifest::{MANIFEST_NAME, MANIFEST_TMP_PREFIX, Manifest, SegEntry};
 use crate::segment::{MergedSource, PendingDoc, SegMeta, Segment, merge_segments, seg_file_name, write_segment};
-use crate::topic::{TopicTable, TOPICS_TMP_PREFIX, extract_body_terms, extract_path_terms, extract_title_terms};
+use crate::topic::{TopicChange, TopicTable, TOPICS_TMP_PREFIX, append_journal, extract_body_terms, extract_path_terms, extract_title_terms};
 use crate::{Error, Result, corrupt, guard};
 use roaring::RoaringBitmap;
 use std::collections::HashMap;
@@ -112,13 +112,7 @@ pub struct Writer {
     /// MONGSPLIT3: 주제표를 파일에서 읽었는가. 안 읽었으면 바뀜을 [`TopicOp`] 로 모아 두었다가 저장할 때 적용한다
     /// (쉰 뒤 첫 저장에서 3만 문서 주제표 40MB 를 읽지 않는다).
     topics_loaded: bool,
-    topic_ops: Vec<TopicOp>,
-}
-
-/// 읽기 전 주제표에 할 일(차례대로 적용).
-enum TopicOp {
-    Add { doc_id: u64, date: i64, folder: String, title: Vec<String>, body: Vec<String> },
-    Remove(u64),
+    topic_ops: Vec<TopicChange>,
 }
 
 /// 쓰는 쪽이 방금 쓴 조각을 연다: 메모리 사본이 있으면 그것으로(새 파일을 디스크에서 다시 열고 매핑하는 비용이
@@ -265,7 +259,7 @@ impl Writer {
             if self.topics_loaded {
                 self.topics.remove_document(doc_id);
             } else {
-                self.topic_ops.push(TopicOp::Remove(doc_id));
+                self.topic_ops.push(TopicChange::Remove(doc_id));
             }
         }
         Ok(existed)
@@ -333,7 +327,7 @@ impl Writer {
             if self.topics_loaded {
                 self.topics.add_document(doc_id, date, folder, title_terms, body_terms);
             } else {
-                self.topic_ops.push(TopicOp::Add { doc_id, date, folder, title: title_terms, body: body_terms });
+                self.topic_ops.push(TopicChange::Add { doc_id, date, folder, title: title_terms, body: body_terms });
             }
             if !doc.sent_end.is_empty() {
                 self.pending_sentences += doc.sent_end.len();
@@ -413,10 +407,17 @@ impl Writer {
     }
 
     /// 미룬 주제표를 지금 저장한다(바뀐 것이 없으면 아무것도 안 함).
+    /// MONGSPLIT5: 주제표를 읽지 않은 채 모아 둔 바뀜만 있고 바닥 파일이 크면(4MB 이상) 바뀜 일지(`topics.log`)에
+    /// 덧붙이기만 한다(바닥 파일을 읽지도 다시 쓰지도 않음). 일지가 바닥의 1/4 을 넘으면 그때 한 번 합친다.
     pub fn save_topics(&mut self) -> Result<()> {
         if self.topics_dirty {
-            self.topics_mut();
-            self.topics.save(&self.dir)?;
+            if !self.topics_loaded && append_journal(&self.dir, &self.topic_ops)? {
+                self.topic_ops.clear();
+                self.topic_ops.shrink_to_fit();
+            } else {
+                self.topics_mut();
+                self.topics.save(&self.dir)?;
+            }
             self.topics_dirty = false;
         }
         Ok(())
@@ -427,12 +428,7 @@ impl Writer {
         if !self.topics_loaded {
             let mut t = TopicTable::load(&self.dir).unwrap_or_default();
             for op in self.topic_ops.drain(..) {
-                match op {
-                    TopicOp::Add { doc_id, date, folder, title, body } => t.add_document(doc_id, date, folder, title, body),
-                    TopicOp::Remove(id) => {
-                        t.remove_document(id);
-                    }
-                }
+                t.apply(op);
             }
             self.topics = t;
             self.topics_loaded = true;

@@ -837,11 +837,16 @@ pub struct Index {
     /// 열기·쉰 뒤 첫 질의가 주제표 크기에 비례하지 않고, 읽는 쪽 상주 메모리도 줄어든다).
     topics: Arc<OnceLock<Mutex<TopicTable>>>,
     /// MONGSPLIT2: 읽은 주제표 파일의 (크기, 고친 시각). `reload` 때 같으면 다시 읽지 않는다.
-    topics_stamp: Option<(u64, Option<std::time::SystemTime>)>,
+    topics_stamp: Option<TopicsStamp>,
 }
 
-fn topics_stamp(dir: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
-    std::fs::metadata(dir.join(crate::topic::TOPICS_FILE_NAME)).ok().map(|m| (m.len(), m.modified().ok()))
+/// 주제표 파일 표지: 바닥 파일 (크기, 고친 시각)과 MONGSPLIT5 바뀜 일지 크기(덧붙이면 커진다).
+type TopicsStamp = (u64, Option<std::time::SystemTime>, u64);
+
+fn topics_stamp(dir: &Path) -> Option<TopicsStamp> {
+    std::fs::metadata(dir.join(crate::topic::TOPICS_FILE_NAME))
+        .ok()
+        .map(|m| (m.len(), m.modified().ok(), crate::topic::journal_len(dir)))
 }
 
 /// 캐시 잠금. 잠근 채 패닉이 났더라도 캐시 상태는 늘 일관되므로(담기·버리기가 끝난 뒤에만 바뀐다) 그대로 쓴다.
@@ -917,7 +922,7 @@ impl Index {
         dir: &Path,
         manifest: Manifest,
         segs: Vec<Arc<Segment>>,
-        reuse: Option<(Arc<OnceLock<Mutex<TopicTable>>>, Option<(u64, Option<std::time::SystemTime>)>)>,
+        reuse: Option<(Arc<OnceLock<Mutex<TopicTable>>>, Option<TopicsStamp>)>,
     ) -> Index {
         let views = segs.into_iter().zip(manifest.segs).map(|(seg, e)| SegView { seg, deleted: e.deleted, doc_deleted: e.doc_deleted }).collect();
         let stamp = topics_stamp(dir);

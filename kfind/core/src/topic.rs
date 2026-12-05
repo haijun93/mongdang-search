@@ -749,18 +749,234 @@ impl TopicTable {
         }
         let target = dir.join(TOPICS_FILE_NAME);
         std::fs::rename(&tmp, &target)?;
+        // 바닥 파일에 일지 내용이 모두 들어갔다(남아 있어도 머리의 바닥 해시가 달라 읽지 않는다).
+        let _ = std::fs::remove_file(dir.join(TOPICS_LOG_NAME));
         Ok(())
     }
 
-    /// 파일로부터 로드한다. 파일이 없으면 새 TopicTable을 반환한다.
+    /// 파일로부터 로드한다. 파일이 없으면 새 TopicTable을 반환한다. MONGSPLIT5: 바뀜 일지(`topics.log`)가 이 바닥
+    /// 파일의 것이면 이어서 적용한다.
     pub fn load(dir: &Path) -> Result<TopicTable> {
         let target = dir.join(TOPICS_FILE_NAME);
         if !target.exists() {
             return Ok(TopicTable::new());
         }
         let bytes = std::fs::read(&target)?;
-        TopicTable::from_bytes(&bytes)
+        let mut t = TopicTable::from_bytes(&bytes)?;
+        let base = u64::from_le_bytes(bytes[bytes.len() - 8..].try_into().unwrap());
+        drop(bytes);
+        if let Ok(log) = std::fs::read(dir.join(TOPICS_LOG_NAME)) {
+            for op in read_journal(&log, base) {
+                t.apply(op);
+            }
+            t.ensure_clean();
+        }
+        Ok(t)
     }
+
+    /// 바뀜 하나를 적용한다.
+    pub fn apply(&mut self, op: TopicChange) {
+        match op {
+            TopicChange::Add { doc_id, date, folder, title, body } => self.add_document(doc_id, date, folder, title, body),
+            TopicChange::Remove(id) => {
+                self.remove_document(id);
+            }
+        }
+    }
+}
+
+/// MONGSPLIT5: 주제표 바뀜 일지 파일 이름. `topics.bin` 을 통째로 읽고 다시 쓰는 대신(3만 문서 35.6MB: 읽기 1.3 ~ 1.9초·
+/// 잠깐 전용 +189MB, 저장 0.5 ~ 0.8초) 바뀐 문서만 덧붙이고, 읽을 때 이어서 적용한다.
+pub const TOPICS_LOG_NAME: &str = "topics.log";
+const LOG_MAGIC: &[u8; 8] = b"KFTOPLG\x1a";
+/// 바닥 파일이 이보다 작으면 일지를 쓰지 않고 통째로 저장한다(작은 표는 다시 쓰기가 싸다).
+pub const JOURNAL_MIN_BASE: u64 = 4 << 20;
+/// 일지가 바닥 파일의 1/이것 을 넘으면 합친다(통째로 다시 쓰고 일지를 지운다).
+pub const JOURNAL_COMPACT_DIVISOR: u64 = 4;
+/// 기록 하나의 상한(깨진 길이로 큰 할당을 하지 않게).
+const MAX_RECORD: usize = 64 << 20;
+
+/// 주제표 바뀜 하나(차례대로 적용). 같은 문서에 대한 바뀜은 덮어쓰기라 다시 적용해도 결과가 같다.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TopicChange {
+    Add { doc_id: u64, date: i64, folder: String, title: Vec<String>, body: Vec<String> },
+    Remove(u64),
+}
+
+fn put_str(b: &mut Vec<u8>, s: &str) {
+    // 낱말·폴더는 u16 길이(바닥 형식과 같음). 넘으면 잘라 둔다(글자 경계에서).
+    let mut end = s.len().min(u16::MAX as usize);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    b.extend_from_slice(&(end as u16).to_le_bytes());
+    b.extend_from_slice(&s.as_bytes()[..end]);
+}
+
+fn put_list(b: &mut Vec<u8>, v: &[String]) {
+    let n = v.len().min(u16::MAX as usize);
+    b.extend_from_slice(&(n as u16).to_le_bytes());
+    for s in &v[..n] {
+        put_str(b, s);
+    }
+}
+
+fn encode_change(op: &TopicChange) -> Vec<u8> {
+    let mut b = Vec::new();
+    match op {
+        TopicChange::Add { doc_id, date, folder, title, body } => {
+            b.push(1);
+            b.extend_from_slice(&doc_id.to_le_bytes());
+            b.extend_from_slice(&date.to_le_bytes());
+            put_str(&mut b, folder);
+            put_list(&mut b, title);
+            put_list(&mut b, body);
+        }
+        TopicChange::Remove(id) => {
+            b.push(2);
+            b.extend_from_slice(&id.to_le_bytes());
+        }
+    }
+    b
+}
+
+struct Rd<'a> {
+    p: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Rd<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let s = self.p.get(self.pos..self.pos.checked_add(n)?)?;
+        self.pos += n;
+        Some(s)
+    }
+    fn u16(&mut self) -> Option<usize> {
+        Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?) as usize)
+    }
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    fn string(&mut self) -> Option<String> {
+        let n = self.u16()?;
+        std::str::from_utf8(self.take(n)?).ok().map(str::to_string)
+    }
+    fn list(&mut self) -> Option<Vec<String>> {
+        let n = self.u16()?;
+        (0..n).map(|_| self.string()).collect()
+    }
+}
+
+fn decode_change(p: &[u8]) -> Option<TopicChange> {
+    let mut r = Rd { p, pos: 0 };
+    let kind = r.take(1)?[0];
+    let doc_id = r.u64()?;
+    let op = match kind {
+        1 => {
+            let date = r.u64()? as i64;
+            let folder = r.string()?;
+            let title = r.list()?;
+            let body = r.list()?;
+            TopicChange::Add { doc_id, date, folder, title, body }
+        }
+        2 => TopicChange::Remove(doc_id),
+        _ => return None,
+    };
+    (r.pos == p.len()).then_some(op)
+}
+
+/// 일지 바이트에서 바닥 해시 `base` 에 딸린 바뀜을 읽는다. 머리가 다르면(옛 바닥의 일지) 없음, 깨진 기록(쓰다 만 끝 등)을
+/// 만나면 거기서 멈춘다.
+fn read_journal(log: &[u8], base: u64) -> Vec<TopicChange> {
+    let mut out = Vec::new();
+    if log.len() < 16 || &log[..8] != LOG_MAGIC || u64::from_le_bytes(log[8..16].try_into().unwrap()) != base {
+        return out;
+    }
+    let mut pos = 16usize;
+    while let Some(h) = log.get(pos..pos + 4) {
+        let n = u32::from_le_bytes(h.try_into().unwrap()) as usize;
+        if n > MAX_RECORD {
+            break;
+        }
+        let (Some(payload), Some(sum)) = (log.get(pos + 4..pos + 4 + n), log.get(pos + 4 + n..pos + 12 + n)) else {
+            break;
+        };
+        if fnv64(FNV_SEED, payload) != u64::from_le_bytes(sum.try_into().unwrap()) {
+            break;
+        }
+        let Some(op) = decode_change(payload) else { break };
+        out.push(op);
+        pos += 12 + n;
+    }
+    out
+}
+
+/// 바닥 파일(`topics.bin`)의 크기와 저장된 해시(끝 8바이트).
+fn base_of(dir: &Path) -> Option<(u64, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = File::open(dir.join(TOPICS_FILE_NAME)).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len < 24 {
+        return None;
+    }
+    f.seek(SeekFrom::End(-8)).ok()?;
+    let mut h = [0u8; 8];
+    f.read_exact(&mut h).ok()?;
+    Some((len, u64::from_le_bytes(h)))
+}
+
+/// MONGSPLIT5: 바뀜을 일지에 덧붙여 저장한다. 바닥 파일이 작거나(없거나) 일지가 커서 합칠 때가 되었으면 덧붙이지 않고
+/// `false` 를 돌려준다(그때는 부른 쪽이 통째로 저장한다). 덧붙였으면 `true`.
+pub fn append_journal(dir: &Path, ops: &[TopicChange]) -> Result<bool> {
+    let Some((base_len, base)) = base_of(dir) else { return Ok(false) };
+    if base_len < JOURNAL_MIN_BASE {
+        return Ok(false);
+    }
+    let path = dir.join(TOPICS_LOG_NAME);
+    let mut body = Vec::new();
+    for op in ops {
+        let p = encode_change(op);
+        body.extend_from_slice(&(p.len() as u32).to_le_bytes());
+        body.extend_from_slice(&p);
+        body.extend_from_slice(&fnv64(FNV_SEED, &p).to_le_bytes());
+    }
+    // 지금 일지가 이 바닥의 것인지 머리로 확인한다(아니면 새로 시작).
+    let current = std::fs::read(&path).ok().filter(|l| l.len() >= 16 && &l[..8] == LOG_MAGIC && l[8..16] == base.to_le_bytes());
+    let (valid_len, fresh) = match &current {
+        Some(l) => {
+            // 끝이 깨졌으면(쓰다 만 기록) 그 앞까지만 남기고 잇는다.
+            let mut pos = 16usize;
+            while let Some(h) = l.get(pos..pos + 4) {
+                let n = u32::from_le_bytes(h.try_into().unwrap()) as usize;
+                match (l.get(pos + 4..pos + 4 + n), l.get(pos + 4 + n..pos + 12 + n)) {
+                    (Some(p), Some(s)) if n <= MAX_RECORD && fnv64(FNV_SEED, p) == u64::from_le_bytes(s.try_into().unwrap()) && decode_change(p).is_some() => pos += 12 + n,
+                    _ => break,
+                }
+            }
+            (pos as u64, false)
+        }
+        None => (0, true),
+    };
+    if valid_len + body.len() as u64 > base_len / JOURNAL_COMPACT_DIVISOR {
+        return Ok(false);
+    }
+    let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(fresh).open(&path)?;
+    if fresh {
+        f.write_all(LOG_MAGIC)?;
+        f.write_all(&base.to_le_bytes())?;
+    } else {
+        f.set_len(valid_len)?;
+        use std::io::{Seek, SeekFrom};
+        f.seek(SeekFrom::Start(valid_len))?;
+    }
+    f.write_all(&body)?;
+    f.sync_all()?;
+    Ok(true)
+}
+
+/// 일지 크기(없으면 0). 읽는 쪽 `reload` 표지용.
+pub fn journal_len(dir: &Path) -> u64 {
+    std::fs::metadata(dir.join(TOPICS_LOG_NAME)).map(|m| m.len()).unwrap_or(0)
 }
 
 #[cfg(test)]

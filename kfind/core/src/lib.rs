@@ -33,7 +33,7 @@ pub use query::{
 };
 pub mod name_syntax;
 pub use segment::FORMAT_VERSION;
-pub use topic::{RelatedTopic, TopicItem, TopicTable, TrendingTopic, is_common_stopword};
+pub use topic::{JOURNAL_COMPACT_DIVISOR, JOURNAL_MIN_BASE, RelatedTopic, TOPICS_LOG_NAME, TopicChange, TopicItem, TopicTable, TrendingTopic, is_common_stopword};
 /// 문서 범위(`SearchOptions::allow`·`deny`)의 문서 ID 집합. 호출하는 쪽이 같은 판의 roaring을 맞추지 않아도 되게 다시 낸다.
 pub use roaring::RoaringTreemap;
 pub use sentence::{SENTENCE_RULE_VERSION, SentenceSpan, index_sentences, is_indexable, split_sentences};
