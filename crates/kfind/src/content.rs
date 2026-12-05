@@ -890,7 +890,18 @@ impl Worker {
                 self.content.note(format!("content idle: {e}"));
             }
         }
+        self.shrink();
         trim_memory();
+    }
+
+    /// MONGSPLIT4: 처음 색인 때 커진 대기열·표의 빈 자리를 돌려준다(3만 문서 대기열은 비어도 수 MB 를 쥐고 있었다).
+    fn shrink(&mut self) {
+        self.pending.shrink_to_fit();
+        self.retry.shrink_to_fit();
+        self.scans.shrink_to_fit();
+        self.backlog.shrink_to_fit();
+        self.release.shrink_to_fit();
+        self.settings_dirty.shrink_to_fit();
     }
 
     fn stop(&mut self) {
@@ -1064,7 +1075,7 @@ impl Worker {
             return None;
         }
         self.limits.time = Duration::from_millis(self.content.doc_time_ms.load(Ordering::Relaxed));
-        let result = if matches!(format, Format::Txt | Format::Md) && st.size > MAX_TEXT_FILE {
+        let result = if matches!(format, Format::Txt | Format::Md | Format::Csv) && st.size > MAX_TEXT_FILE {
             Err(DocError::TooLarge("글 파일 크기"))
         } else if format.binary() {
             self.extract_binary(path)
@@ -1274,12 +1285,21 @@ impl Worker {
     }
 }
 
-/// 힙의 빈 덩어리를 돌려주고 작업 집합을 줄인다(쉴 때 한 번).
+/// 힙의 빈 덩어리를 돌려주고 작업 집합을 줄인다(쉴 때 한 번). MONGSPLIT4: 힙에 '자원 최적화'(Windows 8.1+)를 요청해
+/// 빈 페이지의 커밋을 풀게 한다(전용 메모리 줄이기, 실패해도 무시).
 fn trim_memory() {
-    use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
+    use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact, HeapOptimizeResources, HeapSetInformation};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    #[repr(C)]
+    struct OptimizeInfo {
+        version: u32,
+        flags: u32,
+    }
     unsafe {
-        HeapCompact(GetProcessHeap(), 0);
+        let heap = GetProcessHeap();
+        HeapCompact(heap, 0);
+        let mut info = OptimizeInfo { version: 1, flags: 0 };
+        HeapSetInformation(heap, HeapOptimizeResources, &mut info as *mut _ as *mut _, std::mem::size_of::<OptimizeInfo>());
         SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
