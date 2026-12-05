@@ -2,7 +2,8 @@
 
 원칙 3("Everything 보다 우수한 검색 앱")을 숫자로 판단하기 위한 표다. **측정하지 못한 칸은 비워 둔다(추측 금지).**
 모든 값은 합성 자료로 잰 것이다(사용자 문서·실제 드라이브 없음). 재현 방법은 §3. 원자료는
-[MONGSPLIT2 결과 문서](MONGSPLIT2_RESULT_2026-12-05.md) §4, [MONGSPLIT3 결과 문서](MONGSPLIT3_RESULT_2026-12-05.md) §4.
+[MONGSPLIT2 결과 문서](MONGSPLIT2_RESULT_2026-12-05.md) §4, [MONGSPLIT3 결과 문서](MONGSPLIT3_RESULT_2026-12-05.md) §4,
+[MONGSPLIT4 결과 문서](MONGSPLIT4_RESULT_2026-12-05.md) §4.
 
 ## 1. 기준표
 
@@ -20,21 +21,31 @@
 | 본문 배경 합치기(240,000문장 전체) | 앱 멈춤 없음 | 2.3 ~ 3.1s(배경 스레드), 적용 188 ~ 214ms | | `kc1_bench`. 본문 일꾼은 쉴 때(마지막 쓰기 5초 뒤) 합친다 |
 | 새 파일 반영 시간(만들기 → 파일명 검색에 나옴) | 1초 이하 | 314 ~ 331ms(3회), 크기·이름 바꾸기·지우기 310 ~ 342ms | | `crates/kfind/tests/names_live.rs`, 사용자 모드 폴더 감시(§2) |
 | 새 파일 반영 시간 — 본문(저장 → 본문 검색에 나옴) | 1초 이하 | **p50 405 / 414 / 402ms**(합성 HWPX 1천 / 1만 / 3만 색인 위, 5회씩, 최대 471ms) | (기능 없음) | `content_bench`. 모으기 창(감시 100ms + 같은 파일 250ms)이 대부분 |
-| 새 파일 반영 시간 — 본문, 쉰 뒤 첫 저장 | 1초 이하 | 3만: **400ms**(MONGSPLIT3, 같은 날 바꾸기 전 1,534ms; MONGSPLIT2 1,456ms) | (기능 없음) | 주제표 늦게 읽기·문서 표 위치 곁 파일. **목표 달성** |
+| 새 파일 반영 시간 — 본문, 쉰 뒤 첫 저장 | 1초 이하 | 3만: **420ms**(MONGSPLIT4; MONGSPLIT3 400ms, 그 전 1,534ms; MONGSPLIT2 1,456ms) | (기능 없음) | 주제표 늦게 읽기·문서 표 위치 곁 파일. **목표 달성** |
+| 주제표 읽기·저장(3만 문서, 고친 뒤 쉴 때 한 번, 배경) | | 35.6MB, 읽기 1.3 ~ 1.9초·전용 +189MB, 저장 0.5 ~ 0.8초 | (기능 없음) | `kfind-core` `topic_probe`(MONGSPLIT4). 남은 비용(결과 문서 §4-4) |
 | 본문 처음 색인 시간(합성 HWPX 1천 / 1만 / 3만, 문서당 약 30문단) | | 1.23 / 10.67 / 37.60초(816 / 937 / 798 문서/초), CPU 1.0 / 10.1 / 36.3초 | (기능 없음) | `content_bench`, 등록 → 상태 idle, 배경 모드 스레드 하나 |
 | 메모리 MB — 파일명 색인 3,343,334개 | Everything 이하 | 작업 집합 271MB, 힙 264.5MB(항목당 83.0바이트) | | `mem_probe` |
 | 메모리 MB — 색인 서비스 쉴 때(빈 색인) | 10MB 이하 | 작업 집합 7.9MB, 전용 1.3MB | | §3.4 |
 | 메모리 MB — 본문 일꾼 색인 중 최대(1천 / 1만 / 3만) | | 전용 18.0 / 114.1 / 289.9MB, 작업 집합 28.3 / 127.4 / 297.9MB | | `content_bench`(문서 수에 거의 비례, 3만에서 문서당 약 9.7KB) |
-| 메모리 MB — 본문 일꾼 쉴 때(색인 뒤, 3만) | 10MB 이하 | **작업 집합 1.3MB, 전용 11.3MB**(MONGSPLIT3; 같은 날 바꾸기 전 80.3MB, MONGSPLIT2 105.8MB) | | 쉴 때 문서 표도 놓음, 위치는 곁 파일. 전용은 목표(10MB)보다 1.3MB 많다 |
+| 메모리 MB — 본문 일꾼 쉴 때(색인 뒤, 3만) | 10MB 이하 | **작업 집합 1.6MB, 전용 4.6MB**(MONGSPLIT4; 같은 날 바꾸기 전 13.1MB, MONGSPLIT3 기록 11.3MB, MONGSPLIT2 105.8MB) | | 쉴 때 일꾼 대기열·표 빈 자리 돌려주기 + 힙 자원 최적화. **목표 달성** |
 | 메모리 MB — 본문 색인 만들기 최대(30,000문서, 엔진 직접) | | 최대 작업 집합 198.6MB | | `kc1_bench build` |
 | 디스크 — 본문 색인(30,000문서·240,000문장, 엔진 직접) | | 42.8MB(합친 뒤) | | `kc1_bench` |
 | 디스크 — 본문 일꾼 색인 폴더(합성 HWPX 1천 / 1만 / 3만) | | 3.5 / 28.9 / 85.3MB | | 조각 + 주제표 + 문서 표(`doctable.jsonl`) |
 | 유휴 CPU — 색인 서비스(빈 색인) | 0% | **0.0%** (60초 동안 CPU 0.0ms) | | §3.4 |
 | 유휴 CPU — 본문 일꾼 색인 뒤(1천 / 1만 / 3만, 등록 폴더 감시 중) | 0% | **0.0%** (각 60초 동안 CPU 0.0ms) | | `content_bench`, 마지막 저장 10초 뒤부터. 앱 창(ktm) 유휴는 못 잼 |
-| 파일명 색인 — 합성 폴더 101,000개(사용자 모드 폴더 훑기) | | 시작 → 준비 386ms(만들기 352ms), 질의 p50 0.47 ~ 4.13ms(7종, 파이프 왕복, 상위 100개), 새 파일 반영 308 ~ 317ms, 작업 집합 29.9MB·전용 26.0MB | | `bench/` `everything-compare`(MONGSPLIT3). Everything 칸은 못 잼(아래 §4) |
-| 결과 일치도(같은 질의의 파일 목록) | Everything 과 같음 | | | 실제 드라이브·Everything 필요, 이번에도 하지 않음(지시) |
+| 파일명 색인 — 합성 폴더 10,100개: 시작 → 색인 준비 | Everything 이하 | **77ms** | 271ms | `everything-compare --files 10000 --hires-timer`(MONGSPLIT4, 12-05). 몽땅검색은 사용자 모드 폴더 훑기, Everything 은 폴더 색인(NTFS MFT 아님) |
+| 파일명 — 합성 10,100개: 질의 첫 결과(1개) p50 | Everything 이하 | **0.36 ~ 0.92ms**(7종) | 5.00 ~ 7.97ms | 몽땅검색은 파이프 왕복, Everything 은 공개 IPC(WM_COPYDATA) 왕복. 15회 p50 |
+| 파일명 — 합성 10,100개: 상위 100개 p50 | Everything 이하 | **0.37 ~ 1.78ms** | 5.95 ~ 8.92ms | 같음 |
+| 파일명 — 합성 10,100개: 새 파일 반영(3회) | 1초 이하 | 306 · 308 · 316ms | 17 · 1,016 · 1,013ms | 만들기 → 그 이름 질의에 나옴 |
+| 파일명 — 합성 10,100개: 메모리(색인 직후 / 질의·반영 뒤) | Everything 이하 | 작업 집합 9.3 / 10.3MB, 전용 5.5 / 5.8MB | 작업 집합 18.8 / 19.1MB, 전용 5.6 / 6.5MB | |
+| 파일명 색인 — 합성 폴더 101,000개: 시작 → 색인 준비 | Everything 이하 | **446ms** | 1,148ms | `--files 100000 --hires-timer`. MONGSPLIT3 같은 도구 386ms |
+| 파일명 — 합성 101,000개: 질의 첫 결과(1개) p50 | Everything 이하 | **0.34 ~ 4.17ms** | 6.93 ~ 17.98ms | `*.hwpx`(결과 9,967개) 4.17 대 6.95ms 가 가장 가까움 |
+| 파일명 — 합성 101,000개: 상위 100개 p50 | Everything 이하 | **0.35 ~ 5.10ms** | 6.96 ~ 18.06ms | |
+| 파일명 — 합성 101,000개: 새 파일 반영(3회) | 1초 이하 | 308 · 308 · 319ms | 22 · 984 · 1,029ms | Everything 은 첫 번만 빠르고 뒤는 약 1초 |
+| 파일명 — 합성 101,000개: 메모리(색인 직후 / 뒤) | Everything 이하 | 작업 집합 26.4 / 28.0MB, **전용 22.5 / 23.6MB** | 작업 집합 26.5 / 26.9MB, **전용 13.2 / 13.6MB** | **전용 메모리는 Everything 이 적다(목표 미달)** |
+| 결과 일치도(같은 질의의 결과 수, 합성 폴더) | Everything 과 같음 | 7종 모두 같음(10,100 · 101,000) | | `*.hwpx` 는 Everything 쪽이 먼저 만든 반영 시험 파일 3개만큼 몽땅검색이 많음(순서 차이). 실제 드라이브 목록 대조는 하지 않음 |
 | 한국어 질의 적중률(top1/top5/재현율) | | | (기능 없음) | 합성 말뭉치 생성기가 원본 저장소에만 있어 못 잼 |
-| 실행 파일 크기 | | mongdang-index.exe **3.29MB**(3,454,464바이트, HWP·PDF 추출 포함; MONGSPLIT2 3.16MB), mongdang.exe **3.04MB**(3,186,176바이트) | | release, strip(MONGSPLIT3) |
+| 실행 파일 크기 | | mongdang-index.exe **3.32MB**(3,482,112바이트, CSV·HWP 쪽·PDF 글꼴 너비 포함; MONGSPLIT3 3,454,464), mongdang.exe **3.06MB**(3,205,632바이트; MONGSPLIT3 3,186,176) | | release, strip(MONGSPLIT4) |
 | 앱 시작 시간 | | 프로세스 시작 → 끝 `--status` 126 ~ 132ms(5회), 캡처 모드 시작 → 첫 화면 PNG 저장 → 자체 검사 → 끝 708 ~ 1,073ms(5회, 상한 값) | | 단축키·트레이를 등록하는 실제 시작은 사용자 환경을 건드려 재지 않음 |
 
 ## 2. 새 파일 반영 시간
@@ -67,20 +78,28 @@
    `content_bench.exe <빈 작업 폴더> <문서 수> [쉼 측정 초]`. 합성 HWPX 를 만들고 `mongdang-index.exe --user --no-auto-names
    --index-root … --pipe-name … --content-root …`(+ `DOCFIT_FORBID_REAL_DATA=1`)을 띄워 처음 색인·질의·저장 반영·쉼을 잰다.
 6. 읽는 쪽 reload·커밋 비용: `cargo run --release -p kfind-core --example reload_probe -- <색인 폴더 사본>`.
-7. MONGSPLIT3 파일명 비교: `cargo build --release -p kfind --bins -p mongdang-bench` 뒤
-   `everything-compare.exe <빈 작업 폴더> --everything <Everything.exe> --index-exe <mongdang-index.exe> [--files N] [--reps R]`.
-   합성 폴더(파일 N + 폴더 N/100)를 만들고 몽땅검색을 잰다. `--with-everything` 을 주면 Everything 실행 파일을 작업 폴더에
-   복사해 다른 인스턴스 이름·설정·DB 로 띄우되, 합성 폴더 밖 항목이 보이면 바로 끝낸다(이 환경에서는 그래서 못 잼).
+7. 파일명 비교(MONGSPLIT3 도구, MONGSPLIT4 안전 장치): `cargo build --release -p kfind --bins -p mongdang-bench` 뒤
+   `everything-compare.exe <빈 작업 폴더> --with-everything --everything <Everything.exe> --index-exe <mongdang-index.exe>
+   [--files N] [--reps R] [--hires-timer]`. 합성 폴더(파일 N + 폴더 N/100)를 만들고, Everything 실행 파일을 작업 폴더에 복사해
+   다른 인스턴스 이름·합성 폴더만 색인하는 설정·DB 로 띄운다. 작은 합성 폴더로 먼저 띄워 정상 종료 → 다시 쓴 설정 확인을
+   거친 뒤에만 본 측정을 하고, 항목 수·볼륨 색인 여부·메모리·결과 경로를 계속 확인해 벗어나면 그 인스턴스만 끝내고 임시
+   폴더를 지운다(MONGSPLIT4 결과 문서 §1-1). Everything 을 끝낸 뒤 몽땅검색 색인 서비스를 띄워 같은 항목을 잰다(차례로, 함께
+   돌지 않음). `--hires-timer` 는 이 도구 프로세스의 타이머 해상도를 1ms 로 둔다(Everything 답 기다림이 타이머 한 칸
+   15.6ms 에 묶이지 않게; 기본 해상도로는 Everything 질의가 모두 15.7 ~ 15.9ms 로 나왔다).
 8. MONGSPLIT3 쉴 때 메모리·쉰 뒤 첫 저장: 5번과 같은 `content_bench <폴더> 30000 60`(같은 날 바꾸기 전 실행 파일과 비교).
+9. 주제표 비용(MONGSPLIT4): `cargo build --release -p kfind-core --example topic_probe` 뒤 `topic_probe <색인 폴더> 3`
+   (원본 폴더에는 쓰지 않고 임시 폴더에 저장).
 
 ## 4. 판단(현재)
 
 - 본문 검색(서비스 안 0.3 ~ 2.2ms)과 쉴 때 CPU(0%)·작업 집합(1 ~ 2MB)은 목표를 만족한다.
 - 저장 → 본문 검색 0.40초(3만 문서까지)로 1초 목표를 만족한다. 5초 넘게 쉰 뒤 첫 저장도 MONGSPLIT3 에서 0.40초로 목표를 만족한다(예전 1.46 ~ 1.53초).
+- 본문 일꾼 쉴 때 전용 메모리는 MONGSPLIT4 에서 4.6MB 로 10MB 목표를 만족한다(같은 날 바꾸기 전 13.1MB).
 - 초성 질의는 100ms 목표를 만족했다(29 ~ 46ms).
-- 파일명 질의는 330만 항목에서 p50 12 ~ 59ms. Everything 과의 직접 비교 값은 아직 없다. MONGSPLIT3 에서 비교 도구
-  (`bench/` `everything-compare`)를 새로 만들었지만, 따로 띄운 Everything 인스턴스에 '합성 폴더만 색인' 설정이 이 환경에서
-  지켜지지 않고 실제 드라이브 이름까지 색인하려 해서 곧바로 멈췄다(사용자 Everything 은 건드리지 않음, DB 저장 없음).
-  Everything 칸은 비워 둔다. 지금 도구는 `--with-everything` 을 줄 때만 Everything 을 띄우고, 합성 폴더 밖 항목이 하나라도
-  보이면 바로 끝낸다.
+- 파일명 질의는 330만 항목에서 p50 12 ~ 59ms. Everything 과의 직접 비교(MONGSPLIT4, 합성 폴더 1만·10만, 폴더 색인 방식)
+  에서는 색인 준비·질의(첫 결과·상위 100)에서 몽땅검색이 빨랐고, 결과 수는 같았다. 새 파일 반영은 **첫 번째 파일은 Everything 이
+  빨랐고**(17 ~ 32ms 대 약 310ms), 이어진 파일은 Everything 이 약 1초, 몽땅검색이 약 0.31초였다. **10만 항목의
+  전용 메모리는 Everything 13.2MB 대 몽땅검색 22.5MB 로 목표 미달**이다. Everything 질의 시간은 공개 IPC(창 메시지) 왕복이라
+  Everything 화면 안 검색 시간과 같지 않다(답이 1ms 단위로 나오는 모양이 내부 처리 간격을 뜻하는 것으로 보임). NTFS MFT 색인끼리의
+  비교(실제 볼륨)는 실제 드라이브를 색인하지 않는 규칙 때문에 하지 않았다.
 - 와일드카드(44 ~ 55ms)는 다음 개선 대상이다.
