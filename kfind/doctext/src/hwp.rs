@@ -7,6 +7,10 @@
 //!   표 칸·글상자·머리말 등 컨트롤 안 문단이라 일반 본문(8)으로 둔다(HWPX 표 칸 규칙과 같음).
 //! - 위계: `DocInfo` 의 `PARA_SHAPE` 속성 1 의 문단 머리 종류(비트 23~24, 1 = 개요)와 수준(비트 25~27)을 글 첫머리 규칙보다
 //!   앞세운다(HWPX `hh:heading type="OUTLINE"` 과 같은 뜻).
+//! - 쪽 위치(MONGSPLIT4): 본문 문단(수준 0)의 `PARA_LINE_SEG`(한/글이 저장한 줄 배치) 항목마다 태그 비트 0 이 '쪽의 첫 줄'
+//!   이다. 문서 첫 줄이 1쪽, 그 뒤 비트가 켜질 때마다 한 쪽씩 넘긴다. 줄 배치가 없는 문단은 문단 머리의 나누기 종류
+//!   (0x04 쪽 나누기, 0x01 구역 나누기)로 넘긴다. 문단 위치는 첫 줄의 쪽(`N쪽`), 표 칸 문단은 그 표가 있는 쪽. 문서에
+//!   줄 배치도 나누기도 없으면 위치를 붙이지 않는다(문단 번호로 보임 — 쪽을 지어내지 않음).
 //! - 상한: 풀린 스트림 크기(`max_entry_bytes`, 실제 풀린 양), 문서 합, 레코드 수, 시간.
 use crate::build::{Hint, Paras};
 use crate::cfb::Cfb;
@@ -19,6 +23,10 @@ const TAG_BEGIN: u16 = 0x010;
 const TAG_PARA_SHAPE: u16 = TAG_BEGIN + 9;
 const TAG_PARA_HEADER: u16 = TAG_BEGIN + 50;
 const TAG_PARA_TEXT: u16 = TAG_BEGIN + 51;
+const TAG_PARA_LINE_SEG: u16 = TAG_BEGIN + 53;
+/// `PARA_LINE_SEG` 항목 하나의 크기와 태그 위치.
+const LINE_SEG_SIZE: usize = 36;
+const LINE_SEG_TAG: usize = 32;
 /// 레코드 수 상한(문단 100만 개 × 몇 레코드).
 const MAX_RECORDS: usize = 20_000_000;
 
@@ -62,6 +70,9 @@ pub(crate) fn extract<R: Read + Seek>(reader: R, limits: &Limits, deadline: Inst
     }
     sections.sort();
     let mut out = Paras::new(limits);
+    let mut pages = Pages::default();
+    // 낸 문단마다 쪽(out.paras 와 같은 차례).
+    let mut para_pages: Vec<u32> = Vec::new();
     let mut n_records = 0usize;
     for (_, name) in sections {
         let bytes = stream(&mut cfb, &name, compressed, limits)?;
@@ -78,9 +89,12 @@ pub(crate) fn extract<R: Read + Seek>(reader: R, limits: &Limits, deadline: Inst
             }
             match tag {
                 TAG_PARA_HEADER => {
-                    flush(&mut out, cur.take())?;
+                    flush(&mut out, cur.take(), &mut pages, &mut para_pages)?;
                     let shape = (data.len() >= 10).then(|| u16::from_le_bytes([data[8], data[9]]) as usize);
                     let outline = shape.and_then(|s| shapes.get(s).copied().flatten());
+                    if level == 0 {
+                        pages.top_para(data.get(11).copied().unwrap_or(0));
+                    }
                     cur = Some((level == 0, outline, Vec::new()));
                 }
                 TAG_PARA_TEXT => {
@@ -88,23 +102,83 @@ pub(crate) fn extract<R: Read + Seek>(reader: R, limits: &Limits, deadline: Inst
                         decode_text(data, text);
                     }
                 }
+                TAG_PARA_LINE_SEG if level == 1 && cur.as_ref().is_some_and(|c| c.0) => pages.line_segs(data),
                 _ => {}
             }
         }
-        flush(&mut out, cur.take())?;
+        flush(&mut out, cur.take(), &mut pages, &mut para_pages)?;
+    }
+    if pages.known {
+        for (para, page) in out.paras.iter_mut().zip(para_pages) {
+            para.loc = Some(format!("{page}쪽"));
+        }
     }
     Ok(out.paras)
 }
 
-fn flush(out: &mut Paras<'_>, cur: Option<(bool, Option<u8>, Vec<u16>)>) -> Result<()> {
+/// 쪽 세기(모듈 설명 참고).
+#[derive(Default)]
+struct Pages {
+    /// 지금 쪽(첫 줄을 보기 전에는 0).
+    page: u32,
+    /// 줄 배치나 나누기를 하나라도 봤는가(아니면 위치를 붙이지 않음).
+    known: bool,
+    /// 지금 본문 문단의 쪽(줄 배치를 보면 정해짐).
+    cur: Option<u32>,
+    /// 지금 본문 문단 머리에 쪽·구역 나누기가 있었는가.
+    brk: bool,
+}
+
+impl Pages {
+    fn top_para(&mut self, break_type: u8) {
+        self.cur = None;
+        self.brk = break_type & 0x05 != 0;
+    }
+
+    fn line_segs(&mut self, data: &[u8]) {
+        self.known = true;
+        for (i, seg) in data.chunks_exact(LINE_SEG_SIZE).enumerate() {
+            let flags = u32::from_le_bytes(seg[LINE_SEG_TAG..LINE_SEG_TAG + 4].try_into().unwrap());
+            if flags & 1 != 0 || self.page == 0 {
+                self.page = self.page.saturating_add(1);
+            }
+            if i == 0 {
+                self.cur = Some(self.page);
+            }
+        }
+    }
+
+    /// 본문 문단 끝: 줄 배치가 없었으면 나누기로 정한다.
+    fn top_page(&mut self) -> u32 {
+        if let Some(p) = self.cur {
+            return p;
+        }
+        if self.brk && self.page > 0 {
+            self.known = true;
+            self.page = self.page.saturating_add(1);
+        }
+        self.brk = false;
+        self.page = self.page.max(1);
+        self.cur = Some(self.page);
+        self.page
+    }
+}
+
+fn flush(out: &mut Paras<'_>, cur: Option<(bool, Option<u8>, Vec<u16>)>, pages: &mut Pages, para_pages: &mut Vec<u32>) -> Result<()> {
     let Some((top, outline, units)) = cur else { return Ok(()) };
+    let page = if top { pages.top_page() } else { pages.page.max(1) };
+    let before = out.paras.len();
     let text = String::from_utf16_lossy(&units);
     let hint = if !top {
         Hint::Table
     } else {
         outline.map_or(Hint::Auto, Hint::Fixed)
     };
-    out.push(&text, hint, None)
+    out.push(&text, hint, None)?;
+    if out.paras.len() > before {
+        para_pages.push(page);
+    }
+    Ok(())
 }
 
 /// 스트림 하나(압축이면 실제 풀린 양으로 자른다).

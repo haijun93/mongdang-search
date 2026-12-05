@@ -38,7 +38,7 @@ pub(crate) fn extract<R: Read>(reader: R, limits: &Limits, markdown: bool) -> Re
     Ok(out.paras)
 }
 
-fn decode(bytes: &[u8]) -> Result<String> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return Ok(String::from_utf8_lossy(rest).into_owned());
     }

@@ -8,6 +8,9 @@
 //! - 쪽: 문서 목록(`/Root`) → `/Pages` 트리(깊이·방문 표시로 순환 끊기). 목록이 없으면 `/Type /Page` 개체를 번호순으로.
 //! - 글: 내용 스트림의 `Tf`·`Td`·`TD`·`Tm`·`T*`·`Tj`·`TJ`·`'`·`"`, 양식 XObject(`Do`, 깊이 8). 글꼴의 `ToUnicode`
 //!   CMap(`bfchar`·`bfrange`), 없으면 Type0 의 UCS-2/UTF-16 인코딩·한국어 EUC(CP949)·단순 글꼴(Latin-1).
+//! - 낱말 사이 빈칸(MONGSPLIT4): 글꼴 너비 표(단순 글꼴 `/FirstChar`·`/Widths`·`/MissingWidth`, Type0 Identity 의 자손
+//!   `/W`·`/DW`)와 `Tc`·`Tw`·`Tz` 로 글이 끝나는 위치를 재고, 다음 글이 그보다 0.15em 넘게 오른쪽이면 빈칸을 넣는다.
+//!   너비 표가 있으면 `TJ` 조각도 실제 위치에 놓는다. 너비 표가 없으면 글자 폭을 어림한다(넓은 글자 1em, 나머지 0.5em).
 //! - 줄: 기준선 y 가 바뀌면 새 줄. 같은 글자 크기의 이어지는 줄은 한 문단(줄 간격 1.6배 이내, 다음 줄이 번호·기호로
 //!   시작하지 않을 때).
 //! - 위계: 글 첫머리 규칙이 먼저, 아니면 문서 안 글자 크기 순위(본문 크기보다 15% 이상 큰 크기: 가장 큼 → 1, 다음 → 2,
@@ -593,6 +596,35 @@ struct Font {
     /// (코드 길이, 시작, 끝, 시작 글자 UTF-16)
     ranges: Vec<(usize, u32, u32, Vec<u16>)>,
     kind: Enc,
+    /// MONGSPLIT4: 글꼴 너비 표(1/1000 em). 없으면 글자 폭을 어림한다.
+    widths: Option<Widths>,
+}
+
+/// 글꼴 너비 표. 단순 글꼴은 `/FirstChar`·`/Widths`(+ `/MissingWidth`), Type0(Identity)은 자손 CID 글꼴의 `/W`·`/DW`.
+#[derive(Default)]
+struct Widths {
+    first: u32,
+    simple: Vec<f32>,
+    /// (CID 처음, 끝, 너비), 처음 순.
+    cid: Vec<(u32, u32, f32)>,
+    /// 표에 없는 코드의 너비.
+    default: f32,
+}
+
+/// 너비 표 항목 수 상한(악성 입력).
+const MAX_WIDTHS: usize = 65_536;
+
+impl Widths {
+    fn of(&self, code: u32) -> f32 {
+        if !self.simple.is_empty() {
+            return code.checked_sub(self.first).and_then(|i| self.simple.get(i as usize)).copied().unwrap_or(self.default);
+        }
+        let i = self.cid.partition_point(|r| r.0 <= code);
+        match i.checked_sub(1).map(|i| self.cid[i]) {
+            Some((lo, hi, w)) if (lo..=hi).contains(&code) => w,
+            _ => self.default,
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -706,6 +738,41 @@ fn parse_cmap(data: &[u8], font: &mut Font) {
 }
 
 impl Font {
+    /// 글 바이트를 코드로 자른다(코드, 길이). 풀기([`Font::decode`])와 같은 규칙.
+    fn codes(&self, s: &[u8], mut f: impl FnMut(u32, usize)) {
+        let mut i = 0;
+        while i < s.len() {
+            let len = match self.kind {
+                Enc::Map => self
+                    .lens
+                    .iter()
+                    .copied()
+                    .find(|&len| i + len <= s.len() && self.lookup(len, code_of(&s[i..i + len])).is_some())
+                    .unwrap_or(self.lens[0]),
+                Enc::Utf16 | Enc::Unknown => 2,
+                Enc::Cp949 => if s[i] >= 0x81 { 2 } else { 1 },
+                Enc::Latin1 => 1,
+            };
+            let len = len.min(s.len() - i).max(1);
+            f(code_of(&s[i..i + len]), len);
+            i += len;
+        }
+    }
+
+    /// 너비 표로 잰 (너비 합 1/1000 em, 글자 수, 1바이트 빈칸 32 수). 표가 없으면 None.
+    fn measure(&self, s: &[u8]) -> Option<(f64, usize, usize)> {
+        let w = self.widths.as_ref()?;
+        let (mut sum, mut n, mut spaces) = (0.0f64, 0usize, 0usize);
+        self.codes(s, |code, len| {
+            sum += f64::from(w.of(code));
+            n += 1;
+            if len == 1 && code == 32 {
+                spaces += 1;
+            }
+        });
+        Some((sum, n, spaces))
+    }
+
     fn lookup(&self, len: usize, code: u32) -> Option<String> {
         if let Some(s) = self.map.get(&code) {
             return Some(s.clone());
@@ -757,7 +824,7 @@ fn load_font(doc: &mut Doc<'_>, fobj: &Obj) -> Result<Font> {
     let subtype = get(&fd, b"Subtype").and_then(Obj::name).unwrap_or(b"").to_vec();
     let encoding = get(&fd, b"Encoding").map(|e| doc.resolve(e).clone());
     let enc_name: Vec<u8> = encoding.as_ref().and_then(|e| e.name().map(<[u8]>::to_vec)).unwrap_or_default();
-    let mut font = Font::default();
+    let mut font = Font { widths: load_widths(doc, &fd, &subtype, &enc_name), ..Font::default() };
     if let Some(Obj::Stream(d, raw)) = get(&fd, b"ToUnicode").map(|t| doc.resolve(t).clone()) {
         if let Some(data) = doc.decode(&d, &raw)? {
             parse_cmap(&data, &mut font);
@@ -780,6 +847,63 @@ fn load_font(doc: &mut Doc<'_>, fobj: &Obj) -> Result<Font> {
     Ok(font)
 }
 
+/// 글꼴 너비 표 읽기. Type0 은 Identity 부호화일 때만(코드 = CID).
+fn load_widths(doc: &Doc<'_>, fd: &Dict, subtype: &[u8], enc_name: &[u8]) -> Option<Widths> {
+    let nums = |o: Option<&Obj>| -> Vec<f32> {
+        match o.map(|o| doc.resolve(o)) {
+            Some(Obj::Array(a)) => a.iter().take(MAX_WIDTHS).map(|x| doc.resolve(x).num().unwrap_or(0.0) as f32).collect(),
+            _ => Vec::new(),
+        }
+    };
+    if subtype == b"Type0" {
+        if !enc_name.starts_with(b"Identity") {
+            return None;
+        }
+        let desc = match get(fd, b"DescendantFonts").map(|d| doc.resolve(d)) {
+            Some(Obj::Array(a)) => doc.rdict(a.first())?.clone(),
+            _ => return None,
+        };
+        let dw = get(&desc, b"DW").and_then(|d| doc.resolve(d).num()).unwrap_or(1000.0) as f32;
+        let mut cid = Vec::new();
+        if let Some(Obj::Array(a)) = get(&desc, b"W").map(|w| doc.resolve(w)) {
+            let mut i = 0;
+            while i < a.len() && cid.len() < MAX_WIDTHS {
+                let Some(c) = doc.resolve(&a[i]).num() else { break };
+                match a.get(i + 1).map(|x| doc.resolve(x)) {
+                    Some(Obj::Array(ws)) => {
+                        for (k, w) in ws.iter().take(MAX_WIDTHS).enumerate() {
+                            let code = (c as u32).saturating_add(k as u32);
+                            cid.push((code, code, doc.resolve(w).num().unwrap_or(f64::from(dw)) as f32));
+                        }
+                        i += 2;
+                    }
+                    Some(o) => {
+                        let (Some(hi), Some(w)) = (o.num(), a.get(i + 2).and_then(|x| doc.resolve(x).num())) else { break };
+                        if hi >= c {
+                            cid.push((c as u32, hi as u32, w as f32));
+                        }
+                        i += 3;
+                    }
+                    None => break,
+                }
+            }
+        }
+        cid.sort_by_key(|r| r.0);
+        return Some(Widths { cid, default: dw, ..Widths::default() });
+    }
+    let simple = nums(get(fd, b"Widths"));
+    if simple.is_empty() {
+        return None;
+    }
+    let first = get(fd, b"FirstChar").and_then(|f| doc.resolve(f).num()).unwrap_or(0.0).max(0.0) as u32;
+    let missing = doc
+        .rdict(get(fd, b"FontDescriptor"))
+        .and_then(|d| get(d, b"MissingWidth"))
+        .and_then(|m| doc.resolve(m).num())
+        .unwrap_or(0.0) as f32;
+    Some(Widths { first, simple, default: missing, ..Widths::default() })
+}
+
 // ---------------------------------------------------------------- 쪽 내용 해석
 
 /// 글 조각 하나(기준선, 글자 크기, 글).
@@ -795,7 +919,7 @@ struct Interp<'d, 'l> {
     page: u32,
     lines: Vec<Line>,
     fonts: HashMap<Vec<u8>, Rc<Font>>,
-    /// 지금 줄(기준선, 크기, 글, 다음 글자의 어림 x).
+    /// 지금 줄(기준선, 크기, 글, 앞 글이 끝난 x — 너비 표로 잰 값, 표가 없으면 어림).
     cur: Option<(f64, f64, String, f64)>,
     chars: u64,
 }
@@ -807,6 +931,10 @@ struct TState {
     size: f64,
     leading: f64,
     ctm: [f64; 6],
+    /// 글자 간격(Tc)·낱말 간격(Tw)·가로 비율(Tz/100).
+    tc: f64,
+    tw: f64,
+    th: f64,
 }
 
 fn mul(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
@@ -832,7 +960,8 @@ impl<'d, 'l> Interp<'d, 'l> {
     }
 
     /// 글 조각을 지금 위치(사용자 공간)에 놓는다. 기준선이 다르면 새 줄, 같은 줄에서 앞 글 끝보다 오른쪽이면 빈칸.
-    fn show(&mut self, st: &TState, text: &str) {
+    /// `end_x` 는 이 글이 끝나는 사용자 공간 x.
+    fn show(&mut self, st: &TState, text: &str, end_x: f64) {
         if text.is_empty() {
             return;
         }
@@ -851,9 +980,7 @@ impl<'d, 'l> Interp<'d, 'l> {
         }
         buf.push_str(text);
         *csize = csize.max(size);
-        // 다음 글자 어림 위치: 넓은 글자(한글·한자) 1em, 나머지 0.5em.
-        let adv: f64 = text.chars().map(|c| if (c as u32) >= 0x1100 { 1.0 } else { 0.5 }).sum();
-        *next_x = x + adv * size;
+        *next_x = end_x;
         self.chars += text.chars().filter(|c| !c.is_whitespace()).count() as u64;
     }
 
@@ -875,7 +1002,7 @@ impl<'d, 'l> Interp<'d, 'l> {
     fn run(&mut self, content: &[u8], res: &Dict, ctm: [f64; 6], depth: usize) -> Result<()> {
         let mut lx = Lexer::new(content, 0);
         let mut args: Vec<Obj> = Vec::new();
-        let mut st = TState { tm: IDENT, lm: IDENT, size: 12.0, leading: 0.0, ctm };
+        let mut st = TState { tm: IDENT, lm: IDENT, size: 12.0, leading: 0.0, ctm, tc: 0.0, tw: 0.0, th: 1.0 };
         let mut gstack: Vec<[f64; 6]> = Vec::new();
         let mut font: Rc<Font> = Rc::new(Font { kind: Enc::Latin1, lens: vec![1], ..Font::default() });
         let mut n = 0usize;
@@ -922,6 +1049,9 @@ impl<'d, 'l> Interp<'d, 'l> {
                     st.size = num(1);
                 }
                 b"TL" => st.leading = num(0),
+                b"Tc" => st.tc = num(0),
+                b"Tw" => st.tw = num(0),
+                b"Tz" => st.th = num(0) / 100.0,
                 b"Td" | b"TD" if args.len() >= 2 => {
                     if op == b"TD" {
                         st.leading = -num(1);
@@ -938,6 +1068,10 @@ impl<'d, 'l> Interp<'d, 'l> {
                     st.tm = st.lm;
                 }
                 b"Tj" | b"'" | b"\"" => {
+                    if op == b"\"" && args.len() >= 3 {
+                        st.tw = num(0);
+                        st.tc = num(1);
+                    }
                     if op != b"Tj" {
                         st.lm = mul([1.0, 0.0, 0.0, 1.0, 0.0, -st.leading], st.lm);
                         st.tm = st.lm;
@@ -945,8 +1079,27 @@ impl<'d, 'l> Interp<'d, 'l> {
                     if let Some(Obj::Str(s)) = args.last() {
                         let mut t = String::new();
                         font.decode(s, &mut t);
-                        self.show(&st, &t);
-                        advance(&mut st, &t);
+                        let before = st;
+                        advance(&mut st, &font, s, &t);
+                        self.show(&before, &t, mul(st.tm, st.ctm)[4]);
+                    }
+                }
+                b"TJ" if font.widths.is_some() => {
+                    // 너비 표가 있으면 조각마다 실제 위치에 놓는다(간격 숫자는 1/1000 em 만큼 왼쪽으로).
+                    if let Some(Obj::Array(a)) = args.last() {
+                        for item in a {
+                            match item {
+                                Obj::Str(s) => {
+                                    let mut t = String::new();
+                                    font.decode(s, &mut t);
+                                    let before = st;
+                                    advance(&mut st, &font, s, &t);
+                                    self.show(&before, &t, mul(st.tm, st.ctm)[4]);
+                                }
+                                Obj::Num(k) => st.tm = mul([1.0, 0.0, 0.0, 1.0, -k / 1000.0 * st.size * st.th, 0.0], st.tm),
+                                _ => {}
+                            }
+                        }
                     }
                 }
                 b"TJ" => {
@@ -960,8 +1113,9 @@ impl<'d, 'l> Interp<'d, 'l> {
                                 _ => {}
                             }
                         }
-                        self.show(&st, &t);
-                        advance(&mut st, &t);
+                        let before = st;
+                        advance(&mut st, &font, &[], &t);
+                        self.show(&before, &t, mul(st.tm, st.ctm)[4]);
                     }
                 }
                 b"Do" if depth < MAX_FORM_DEPTH => {
@@ -1009,10 +1163,14 @@ impl<'d, 'l> Interp<'d, 'l> {
     }
 }
 
-/// 보인 글만큼 글 위치를 어림해 옮긴다(글꼴 너비 표를 읽지 않음).
-fn advance(st: &mut TState, text: &str) {
-    let adv: f64 = text.chars().map(|c| if (c as u32) >= 0x1100 { 1.0 } else { 0.5 }).sum();
-    st.tm = mul([1.0, 0.0, 0.0, 1.0, adv * st.size, 0.0], st.tm);
+/// 보인 글만큼 글 위치를 옮긴다. 너비 표가 있으면 PDF 규칙대로(글자 너비 × 크기 + 글자 간격 + 1바이트 빈칸의 낱말 간격,
+/// × 가로 비율), 없으면 어림(넓은 글자(한글·한자) 1em, 나머지 0.5em).
+fn advance(st: &mut TState, font: &Font, raw: &[u8], text: &str) {
+    let tx = match font.measure(raw).filter(|_| !raw.is_empty()) {
+        Some((w, n, spaces)) => (w / 1000.0 * st.size + n as f64 * st.tc + spaces as f64 * st.tw) * st.th,
+        None => text.chars().map(|c| if (c as u32) >= 0x1100 { 1.0 } else { 0.5 }).sum::<f64>() * st.size,
+    };
+    st.tm = mul([1.0, 0.0, 0.0, 1.0, tx, 0.0], st.tm);
 }
 
 fn pages(doc: &Doc<'_>) -> Result<Vec<Dict>> {

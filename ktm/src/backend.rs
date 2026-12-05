@@ -343,7 +343,7 @@ pub fn extension_label(name: &str) -> &'static str {
         "hwpx" => "HWPX",
         "docx" => "DOCX",
         "pdf" => "PDF",
-        "xls" | "xlsx" => "XLS",
+        "xls" | "xlsx" | "csv" => "XLS",
         "ppt" | "pptx" => "PPT",
         "md" => "MD",
         "txt" => "TXT",

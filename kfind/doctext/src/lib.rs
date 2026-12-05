@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 mod build;
 mod cfb;
 pub mod child;
+mod csv;
 mod hwp;
 mod hwpx;
 mod ooxml;
@@ -98,6 +99,8 @@ pub enum Format {
     Pptx,
     Txt,
     Md,
+    /// CSV·TSV(MONGSPLIT4).
+    Csv,
 }
 
 impl Format {
@@ -113,6 +116,7 @@ impl Format {
             "pptx" => Format::Pptx,
             "txt" => Format::Txt,
             "md" | "markdown" => Format::Md,
+            "csv" | "tsv" => Format::Csv,
             _ => return None,
         })
     }
@@ -123,8 +127,8 @@ impl Format {
     }
 
     /// 모든 형식(상태 응답·설정 화면용).
-    pub const ALL: [Format; 8] =
-        [Format::Hwpx, Format::Hwp, Format::Docx, Format::Xlsx, Format::Pptx, Format::Pdf, Format::Txt, Format::Md];
+    pub const ALL: [Format; 9] =
+        [Format::Hwpx, Format::Hwp, Format::Docx, Format::Xlsx, Format::Pptx, Format::Pdf, Format::Txt, Format::Md, Format::Csv];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -136,6 +140,7 @@ impl Format {
             Format::Pptx => "pptx",
             Format::Txt => "txt",
             Format::Md => "md",
+            Format::Csv => "csv",
         }
     }
 }
@@ -341,6 +346,7 @@ pub fn extract<R: Read + Seek>(format: Format, reader: R, limits: &Limits) -> Re
         Format::Pptx => ooxml::pptx(reader, limits, deadline),
         Format::Txt => text::extract(reader, limits, false),
         Format::Md => text::extract(reader, limits, true),
+        Format::Csv => csv::extract(reader, limits),
     }
 }
 

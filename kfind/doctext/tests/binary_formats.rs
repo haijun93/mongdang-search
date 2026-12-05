@@ -135,5 +135,7 @@ fn format_selection_knows_hwp_and_pdf() {
     assert_eq!(Format::from_path(Path::new("a.HWP")), Some(Format::Hwp));
     assert_eq!(Format::from_path(Path::new("b.Pdf")), Some(Format::Pdf));
     assert!(Format::Hwp.binary() && Format::Pdf.binary() && !Format::Hwpx.binary());
-    assert_eq!(Format::ALL.len(), 8);
+    assert_eq!(Format::ALL.len(), 9);
+    assert_eq!(Format::from_path(Path::new("c.CSV")), Some(Format::Csv));
+    assert_eq!(Format::from_path(Path::new("d.tsv")), Some(Format::Csv));
 }
