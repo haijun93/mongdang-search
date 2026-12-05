@@ -352,13 +352,33 @@ pub fn level_of(text: &str) -> u8 {
     let rest = chars.as_str();
     let next = rest.chars().next();
     let space_next = next.is_some_and(char::is_whitespace);
+    // MONGSPLIT3: 가린 이름(`○○구청`·`□□시`)은 글머리 기호가 아니다.
+    if next == Some(c0) && matches!(c0, '□' | '■' | '◆' | '◇' | '○' | '◦' | '●' | '◯') {
+        return BODY_LEVEL;
+    }
     match c0 {
-        '□' | '■' => return 4,
+        '□' | '■' | '◆' | '◇' => return 4,
         '○' | '◦' | '●' | '◯' => return 5,
         'ㅇ' if space_next => return 5,
-        '-' | '–' | '―' | '‐' | '−' if space_next => return 6,
+        '-' | '–' | '―' | '‐' | '−' | '•' | '·' | '∙' if space_next => return 6,
         '*' | '※' => return 7,
+        // 원 숫자 ①~⑳.
+        '\u{2460}'..='\u{2473}' => return 3,
         _ => {}
+    }
+    // 第N章·第N節(한자).
+    if let Some(r) = s.strip_prefix('第') {
+        let r = r.trim_start();
+        let digits = r.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 {
+            let after = r[digits..].trim_start();
+            if after.starts_with('章') {
+                return 1;
+            }
+            if after.starts_with('節') {
+                return 2;
+            }
+        }
     }
     // 제N장·제N절
     if let Some(r) = s.strip_prefix('제') {
@@ -383,6 +403,12 @@ pub fn level_of(text: &str) -> u8 {
     if (1..=4).contains(&roman) && matches!(s[roman..].chars().next(), Some('.' | '．')) && after_mark_ok(&s[roman..]) {
         return 1;
     }
+    // MONGSPLIT3: `1.1 `·`2.3.1 ` 꼴 하위 번호(마디마다 1~2자리, 뒤에 빈칸) → 항. `1.1배` 는 소수라 아님.
+    if let Some(n) = dotted_number(s) {
+        if s[n..].starts_with(char::is_whitespace) {
+            return 3;
+        }
+    }
     // 아라비아 숫자: `1.` → 절, `1)` → 항.
     let digits = s.bytes().take_while(u8::is_ascii_digit).count();
     if (1..=2).contains(&digits) {
@@ -392,10 +418,14 @@ pub fn level_of(text: &str) -> u8 {
             _ => {}
         }
     }
-    // `(1)` → 항.
+    // `(1)`·`(가)` → 항.
     if let Some(r) = s.strip_prefix('(') {
         let d = r.bytes().take_while(u8::is_ascii_digit).count();
         if (1..=2).contains(&d) && r[d..].starts_with(')') {
+            return 3;
+        }
+        let mut it = r.chars();
+        if it.next().is_some_and(|c| "가나다라마바사아자차카타파하".contains(c)) && it.next() == Some(')') {
             return 3;
         }
     }
@@ -404,6 +434,26 @@ pub fn level_of(text: &str) -> u8 {
         return 3;
     }
     BODY_LEVEL
+}
+
+/// `1.1`·`2.3.1` 꼴(마디 1~2자리, 마디 둘 이상)의 바이트 길이. 아니면 None.
+fn dotted_number(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let (mut i, mut groups) = (0, 0);
+    loop {
+        let d = b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if !(1..=2).contains(&d) {
+            return None;
+        }
+        i += d;
+        groups += 1;
+        if b.get(i) == Some(&b'.') && b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    (groups >= 2).then_some(i)
 }
 
 /// `mark` 는 표지 글자(`.`·`)`)로 시작한다. 표지 뒤가 숫자이면(`1.5배`) 제목 번호가 아니다. 표지만 있으면 아니다.
