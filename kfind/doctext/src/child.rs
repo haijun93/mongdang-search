@@ -62,7 +62,9 @@ pub fn serve() -> i32 {
 }
 
 /// 시험용 결함 흉내(디버그 빌드에서만): 환경 변수 `MONGDANG_EXTRACT_FAULT=표지=종류[;표지=종류…]`, 경로에 표지가 있으면
-/// `panic`·`abort`·`hang`·`oom`.
+/// `panic`·`abort`·`hang`·`oom`. MONGSPLIT4 격리 확인용: `write`(문서 옆에 `.written` 파일 쓰기를 시도, 낮은 무결성이면
+/// 보통 수준 폴더에 쓰지 못해야 함), `spawn`(프로세스 띄우기를 시도, 작업 개체 프로세스 1개 제한이면 실패해야 함 — 성공하면
+/// 패닉으로 알린다).
 #[cfg(debug_assertions)]
 fn fault(path: &Path) {
     let Ok(v) = std::env::var("MONGDANG_EXTRACT_FAULT") else { return };
@@ -84,6 +86,21 @@ fn fault(path: &Path) {
                 let last = v.len() - 1;
                 v[last] = 1;
                 keep.push(v);
+            }
+        }
+        "write" => {
+            let _ = std::fs::write(path.with_extension("written"), b"x");
+        }
+        "spawn" => {
+            if let Ok(mut c) = std::process::Command::new(std::env::current_exe().unwrap_or_default())
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                let _ = c.kill();
+                panic!("자식이 프로세스를 띄웠다(작업 개체 제한이 걸리지 않음)");
             }
         }
         _ => {}
@@ -121,12 +138,18 @@ fn lower_integrity() {}
 /// 지금 프로세스의 무결성 수준 RID(시험용: 낮음 0x1000, 보통 0x2000).
 #[cfg(windows)]
 pub fn integrity_rid() -> Option<u32> {
+    process_integrity_rid(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() })
+}
+
+/// 프로세스 핸들의 토큰 무결성 수준 RID.
+#[cfg(windows)]
+fn process_integrity_rid(process: windows_sys::Win32::Foundation::HANDLE) -> Option<u32> {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel};
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
     unsafe {
         let mut token: HANDLE = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
             return None;
         }
         let mut buf = vec![0u64; 16];
@@ -140,6 +163,23 @@ pub fn integrity_rid() -> Option<u32> {
         let n = *GetSidSubAuthorityCount(label.Label.Sid);
         Some(*GetSidSubAuthority(label.Label.Sid, u32::from(n) - 1))
     }
+}
+
+/// MONGSPLIT4: 부모가 자식의 토큰·작업 개체를 직접 읽어 본 격리 상태(시험·진단용).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sandbox {
+    /// 자식 토큰의 무결성 수준 RID(낮음 0x1000).
+    pub integrity_rid: Option<u32>,
+    /// 자식이 우리 작업 개체 안에 있는가.
+    pub in_job: bool,
+    /// 작업 개체의 프로세스 메모리 상한(바이트, 걸리지 않았으면 0).
+    pub memory_limit: usize,
+    /// 작업 개체의 동시 프로세스 수 상한(걸리지 않았으면 0).
+    pub active_process_limit: u32,
+    /// 작업 개체를 닫으면 자식이 끝나는가.
+    pub kill_on_close: bool,
+    /// 처리 안 된 예외에서 오류 창 없이 바로 끝나는가.
+    pub die_on_unhandled_exception: bool,
 }
 
 struct Proc {
@@ -189,6 +229,40 @@ impl Extractor {
     /// 자식 프로세스 ID(시험용).
     pub fn child_pid(&self) -> Option<u32> {
         self.proc.as_ref().map(|p| p.child.id())
+    }
+
+    /// 살아 있는 자식의 실제 격리 상태(자식 토큰과 작업 개체를 부모 쪽에서 읽음). 자식이 없으면 None.
+    #[cfg(windows)]
+    pub fn sandbox(&self) -> Option<Sandbox> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+        };
+        let p = self.proc.as_ref()?;
+        let handle = p.child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        unsafe {
+            let mut in_job = 0;
+            IsProcessInJob(handle, p.job as _, &mut in_job);
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            let ok = p.job != 0
+                && QueryInformationJobObject(
+                    p.job as _,
+                    JobObjectExtendedLimitInformation,
+                    &mut info as *mut _ as *mut _,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                    std::ptr::null_mut(),
+                ) != 0;
+            let flags = if ok { info.BasicLimitInformation.LimitFlags } else { 0 };
+            Some(Sandbox {
+                integrity_rid: process_integrity_rid(handle),
+                in_job: in_job != 0,
+                memory_limit: if flags & JOB_OBJECT_LIMIT_PROCESS_MEMORY != 0 { info.ProcessMemoryLimit } else { 0 },
+                active_process_limit: if flags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS != 0 { info.BasicLimitInformation.ActiveProcessLimit } else { 0 },
+                kill_on_close: flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0,
+                die_on_unhandled_exception: flags & JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION != 0,
+            })
+        }
     }
 
     fn spawn(&mut self) -> Result<()> {
