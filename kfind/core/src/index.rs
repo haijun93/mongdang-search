@@ -835,6 +835,12 @@ pub struct Index {
     cache: Option<Arc<Mutex<QueryCache>>>,
     /// 주제 빈도 순위표 (SEMI3).
     pub topics: Arc<Mutex<TopicTable>>,
+    /// MONGSPLIT2: 읽은 주제표 파일의 (크기, 고친 시각). `reload` 때 같으면 다시 읽지 않는다.
+    topics_stamp: Option<(u64, Option<std::time::SystemTime>)>,
+}
+
+fn topics_stamp(dir: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    std::fs::metadata(dir.join(crate::topic::TOPICS_FILE_NAME)).ok().map(|m| (m.len(), m.modified().ok()))
 }
 
 /// 캐시 잠금. 잠근 채 패닉이 났더라도 캐시 상태는 늘 일관되므로(담기·버리기가 끝난 뒤에만 바뀐다) 그대로 쓴다.
@@ -902,9 +908,23 @@ impl Index {
     }
 
     fn from_parts(dir: &Path, manifest: Manifest, segs: Vec<Arc<Segment>>) -> Index {
+        Self::from_parts_with(dir, manifest, segs, None)
+    }
+
+    /// `reuse`: 이미 읽은 주제표와 그 파일 표지. 지금 파일 표지가 같으면 다시 읽지 않는다(3만 문서 주제표 읽기 약 0.6초).
+    fn from_parts_with(
+        dir: &Path,
+        manifest: Manifest,
+        segs: Vec<Arc<Segment>>,
+        reuse: Option<(Arc<Mutex<TopicTable>>, Option<(u64, Option<std::time::SystemTime>)>)>,
+    ) -> Index {
         let views = segs.into_iter().zip(manifest.segs).map(|(seg, e)| SegView { seg, deleted: e.deleted, doc_deleted: e.doc_deleted }).collect();
-        let topics = Arc::new(Mutex::new(TopicTable::load(dir).unwrap_or_default()));
-        Index { dir: dir.to_path_buf(), generation: manifest.generation, views, ranks: OnceLock::new(), cache: None, topics }
+        let stamp = topics_stamp(dir);
+        let topics = match reuse {
+            Some((t, old)) if old.is_some() && old == stamp => t,
+            _ => Arc::new(Mutex::new(TopicTable::load(dir).unwrap_or_default())),
+        };
+        Index { dir: dir.to_path_buf(), generation: manifest.generation, views, ranks: OnceLock::new(), cache: None, topics, topics_stamp: stamp }
     }
 
     /// 문서 고정 순위표(처음 부를 때 만든다).
@@ -1002,7 +1022,8 @@ impl Index {
             return Ok(false);
         }
         let cache = self.cache.take();
-        *self = Index::from_parts(&dir, manifest, segs);
+        let reuse = Some((self.topics.clone(), self.topics_stamp));
+        *self = Index::from_parts_with(&dir, manifest, segs, reuse);
         if let Some(c) = &cache {
             let live: Vec<SegKey> = self.views.iter().map(|v| (v.seg.id, v.seg.body_hash)).collect();
             lock_cache(c).retain_segments(&live);

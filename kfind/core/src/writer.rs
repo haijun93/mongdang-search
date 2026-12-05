@@ -104,6 +104,10 @@ pub struct Writer {
     merging: Option<u64>,
     /// 주제 빈도 순위표 (SEMI3).
     pub topics: TopicTable,
+    /// MONGSPLIT2: 커밋마다 주제표(`topics.bin`)를 다시 쓰지 않고 [`Writer::save_topics`]·버릴 때 쓴다.
+    defer_topics: bool,
+    /// 미룬 주제표 변경이 있다.
+    topics_dirty: bool,
 }
 
 /// 쓰는 쪽이 방금 쓴 조각을 연다: 메모리 사본이 있으면 그것으로(새 파일을 디스크에서 다시 열고 매핑하는 비용이
@@ -193,6 +197,8 @@ impl Writer {
             dirty: false,
             merging: None,
             topics,
+            defer_topics: false,
+            topics_dirty: false,
         };
         w.collect_garbage();
         Ok(w)
@@ -353,10 +359,31 @@ impl Writer {
         }
         self.manifest.generation += 1;
         self.manifest.save(&self.dir)?;
-        self.topics.save(&self.dir)?;
+        if self.defer_topics {
+            self.topics_dirty = true;
+        } else {
+            self.topics.save(&self.dir)?;
+            self.topics_dirty = false;
+        }
         self.dirty = false;
         self.collect_garbage();
         Ok(self.manifest.generation)
+    }
+
+    /// MONGSPLIT2: 주제표 저장을 커밋마다 하지 않고 미룬다(켜면). 주제표는 문서 수에 비례해 커지므로(3만 문서 약 40MB)
+    /// 문서 하나를 저장할 때마다 다시 쓰면 커밋과 읽는 쪽 `reload` 가 느려진다. 미룬 동안 읽는 쪽은 앞 주제표를 쓴다
+    /// (새 문서는 주제 점수만 없고 검색에는 나온다). [`Writer::save_topics`] 나 버릴 때 저장한다.
+    pub fn set_defer_topics(&mut self, defer: bool) {
+        self.defer_topics = defer;
+    }
+
+    /// 미룬 주제표를 지금 저장한다(바뀐 것이 없으면 아무것도 안 함).
+    pub fn save_topics(&mut self) -> Result<()> {
+        if self.topics_dirty {
+            self.topics.save(&self.dir)?;
+            self.topics_dirty = false;
+        }
+        Ok(())
     }
 
     /// 목록에 없는 조각 파일과 남은 임시 파일을 지운다. 다른 프로세스가 매핑 중이라 못 지우면 다음 커밋 때 다시 시도한다.
@@ -499,6 +526,13 @@ impl Writer {
                 Err(e)
             }
         }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // 미룬 주제표는 버릴 때 저장한다(실패하면 다음에 여는 쪽이 앞 주제표를 쓴다: 검색 결과는 같고 주제 점수만 낡음).
+        let _ = self.save_topics();
     }
 }
 

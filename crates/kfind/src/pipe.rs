@@ -415,7 +415,7 @@ impl Handler {
             .collect())
     }
     /// 본문 일꾼의 넣기·빼기를 한 번에 커밋한다. 뺀 문서 수.
-    pub(crate) fn content_apply(&self, sid: &str, puts: Vec<ContentDoc>, removes: Vec<String>) -> Result<u64> {
+    pub(crate) fn content_apply(&self, sid: &str, puts: Vec<ContentDoc>, removes: Vec<String>, merge: bool) -> Result<u64> {
         let store = self.store(sid, true)?.ok_or("store unavailable")?;
         let mut guard = store.lock().map_err(|_| "store poisoned")?;
         let s = &mut *guard;
@@ -446,7 +446,7 @@ impl Handler {
             return Ok(0);
         }
         let mut spans_out: Vec<Vec<u32>> = Vec::with_capacity(prepared.len());
-        self.write(sid, s, |w| {
+        self.write_with(sid, s, merge, true, |w| {
             for (id, d, file_type) in &prepared {
                 let (sents, spans) = sentences(&d.paras);
                 let meta = kfind_core::DocumentMeta { path: Some(d.meta.path.clone()), file_type: file_type.clone() };
@@ -462,6 +462,26 @@ impl Handler {
         s.table.put_many(items)?;
         let keys: Vec<String> = rm.into_iter().map(|(k, _)| k).collect();
         Ok(s.table.remove_many(&keys)? as u64)
+    }
+    /// 본문 일꾼이 한동안 쓰지 않을 때: 밀린 합치기를 하고 쓰기 쪽과 열어 둔 읽기 쪽을 닫아 상주 메모리를 돌려준다
+    /// (다음 쓰기·질의가 다시 연다. 앱은 색인 폴더를 직접 메모리 매핑으로 읽으므로 영향 없음).
+    pub(crate) fn content_idle(&self, sid: &str) -> Result<()> {
+        if let Some(store) = self.stores.lock().map_err(|_| "store registry poisoned")?.get(sid).cloned() {
+            let mut s = store.lock().map_err(|_| "store poisoned")?;
+            if let Some(w) = s.writer.as_mut() {
+                if w.num_segments() > MergePolicy::default().max_segments {
+                    if let Err(e) = w.merge(&MergePolicy::default()) {
+                        self.note_error(&format!("merge: {e}"));
+                    }
+                }
+                if let Err(e) = w.save_topics() {
+                    self.note_error(&format!("topics: {e}"));
+                }
+            }
+            s.writer = None;
+        }
+        self.indices.lock().map_err(|_| "index registry poisoned")?.remove(sid);
+        Ok(())
     }
     /// 사용자 색인이 깨졌는지 보고, 깨졌으면 비운 새 색인으로 바꾼다(문서 표도 비움). 새로 만들었으면 true.
     pub(crate) fn content_check(&self, sid: &str) -> Result<bool> {
@@ -1005,11 +1025,26 @@ impl Handler {
         store: &mut Store,
         change: impl FnOnce(&mut Writer) -> kfind_core::Result<()>,
     ) -> Result<u64> {
+        self.write_with(sid, store, true, false, change)
+    }
+    /// `merge` 가 거짓이면 조각이 많아도 합치지 않는다(본문 일꾼의 즉시 반영: 합치기는 쉴 때 [`Self::content_idle`]).
+    /// `defer_topics`: 주제표 저장을 쉴 때로 미룬다(본문 일꾼). 앱의 `ingest` 는 예전처럼 커밋마다 저장한다.
+    fn write_with(
+        &self,
+        sid: &str,
+        store: &mut Store,
+        merge: bool,
+        defer_topics: bool,
+        change: impl FnOnce(&mut Writer) -> kfind_core::Result<()>,
+    ) -> Result<u64> {
         let result = (|| -> Result<u64> {
             let w = self.writer(sid, store)?;
+            w.set_defer_topics(defer_topics);
             change(w)?;
             w.commit()?;
-            if w.num_segments() > MergePolicy::default().max_segments {
+            // 즉시 반영이라도 조각이 너무 많아지면(상한의 4배) 합친다(질의가 느려지지 않게).
+            let max = MergePolicy::default().max_segments;
+            if (merge && w.num_segments() > max) || w.num_segments() > max * 4 {
                 w.merge(&MergePolicy::default())?;
             }
             Ok(w.generation())

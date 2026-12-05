@@ -49,6 +49,8 @@ const MAX_SKIPPED: usize = 10_000;
 const BATTERY_POLL: Duration = Duration::from_secs(30);
 /// 감시 불가 뿌리 다시 걸기 간격.
 const REWATCH: Duration = Duration::from_secs(30);
+/// 마지막 쓰기 뒤 이만큼 조용하면 합치기·쓰기 쪽 닫기·힙 정리로 상주 메모리를 줄인다.
+pub const IDLE_RELEASE: Duration = Duration::from_secs(5);
 /// 글 파일(TXT·MD) 크기 상한.
 const MAX_TEXT_FILE: u64 = 32 << 20;
 
@@ -355,6 +357,9 @@ struct Worker {
     backlog: VecDeque<Job>,
     rewatch_due: Option<Instant>,
     limits: Limits,
+    /// 마지막으로 쓴 뒤 정리할 사용자와 그 시각.
+    release: HashSet<String>,
+    release_due: Option<Instant>,
 }
 
 impl Worker {
@@ -372,6 +377,8 @@ impl Worker {
             backlog: VecDeque::new(),
             rewatch_due: None,
             limits: Limits { max_total_bytes: 128 << 20, ..Limits::default() },
+            release: HashSet::new(),
+            release_due: None,
         }
     }
 
@@ -540,6 +547,7 @@ impl Worker {
                 .map(|p| p.due)
                 .chain(self.retry.values().map(|r| r.due))
                 .chain(self.rewatch_due)
+                .chain(self.release_due)
                 .min();
             let wait = match (background && !paused, next) {
                 (true, _) => Some(Duration::ZERO),
@@ -591,6 +599,7 @@ impl Worker {
                 }
             }
             self.live();
+            self.release_if_quiet();
             if !self.content.battery_saver() && !self.content.live_waiting.load(Ordering::SeqCst) {
                 let _bg = Background::begin();
                 if let Some((sid, dir)) = self.scans.pop_front() {
@@ -600,6 +609,21 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// 쓰기가 끝나고 [`IDLE_RELEASE`] 동안 할 일이 없으면 상주 메모리를 돌려준다(한 번만 깨어남).
+    fn release_if_quiet(&mut self) {
+        let busy = !self.scans.is_empty() || !self.backlog.is_empty() || !self.pending.is_empty() || !self.retry.is_empty();
+        if busy || self.release.is_empty() || self.release_due.is_none_or(|t| Instant::now() < t) {
+            return;
+        }
+        self.release_due = None;
+        for sid in std::mem::take(&mut self.release) {
+            if let Err(e) = self.handler.content_idle(&sid) {
+                self.content.note(format!("content idle: {e}"));
+            }
+        }
+        trim_memory();
     }
 
     fn stop(&mut self) {
@@ -816,7 +840,11 @@ impl Worker {
             return;
         }
         let (n_put, n_rm) = (puts.len() as u64, removes.len() as u64);
-        match self.handler.content_apply(sid, puts, removes) {
+        // 즉시 반영(문서 몇 개)은 합치기를 미뤄 저장 → 검색 시간을 짧게 둔다(쉴 때 합친다).
+        let merge = puts.len() + removes.len() > 16;
+        self.release.insert(sid.to_owned());
+        self.release_due = Some(Instant::now() + IDLE_RELEASE);
+        match self.handler.content_apply(sid, puts, removes, merge) {
             Ok(removed) => {
                 if let Ok(mut s) = self.content.status.lock() {
                     s.indexed += n_put;
@@ -930,6 +958,16 @@ impl Worker {
             self.apply(&sid, puts, Vec::new());
         }
         self.record_batch(started);
+    }
+}
+
+/// 힙의 빈 덩어리를 돌려주고 작업 집합을 줄인다(쉴 때 한 번).
+fn trim_memory() {
+    use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe {
+        HeapCompact(GetProcessHeap(), 0);
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
 
