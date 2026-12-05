@@ -1,6 +1,6 @@
 # 외부 구성 요소 라이선스(THIRD_PARTY_NOTICES)
 
-몽땅검색 실행 파일(`ktm.exe`, `kfind.exe`)과 라이브러리 크레이트가 쓰는 외부 크레이트(Windows x64, 시험·측정 전용 의존성 제외).
+몽땅검색 실행 파일(`mongdang.exe`, `mongdang-index.exe`)과 라이브러리 크레이트가 쓰는 외부 크레이트(Windows x64, 시험·측정 전용 의존성 제외).
 `Cargo.lock` 에서 `cargo metadata` 로 만든 목록이다(MONGSPLIT1, 2026-12-04). 각 크레이트는 자기 라이선스를 따르며,
 라이선스 본문은 각 크레이트 배포본에 들어 있다. 허용 기준: MIT·Apache-2.0·Unicode-3.0 중 하나를 고를 수 있을 것
 (Zlib·Unlicense·CC0 등은 위 셋과 함께 고를 수 있는 선택지로만 허용).

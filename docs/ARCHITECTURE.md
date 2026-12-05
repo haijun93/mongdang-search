@@ -1,18 +1,19 @@
 # 몽땅검색 구조와 본문·위계 색인 설계
 
-작성: MONGSPLIT1(2026-12-04). 원칙(README 첫 부분)을 모든 결정의 기준으로 삼는다:
+작성: MONGSPLIT1(2026-12-04), 갱신: MONGSPLIT2(2026-12-05, 본문 일꾼·실시간·독립 이름). 원칙(README 첫 부분)을 모든 결정의 기준으로 삼는다:
 ① Rust·최고 속도 ② 최저 리소스 ③ Everything 보다 우수 ④ 파일명·폴더명·본문·위계를 한 번에 실시간 ⑤ 독립 실행(원본 연동은 선택).
 
 ## 1. 프로세스와 크레이트
 
 ```
- ktm.exe (앱, 사용자 세션)                      kfind.exe (색인 서비스: Windows 서비스 또는 --user)
- ┌──────────────────────────────┐  파이프      ┌────────────────────────────────────────────┐
- │ 검색 창·트레이·단축키         │ ───────────▶ │ names_query / names_suggest / query / ingest │
- │ 통합 검색(파일명·위계·본문)   │  \\.\pipe\   │ kfind-names: MFT·USN·폴더 감시 → names.seg   │
- │ 본문 색인 직접 읽기(mmap) ◀───┼── 색인 폴더 ─┤ kfind-core : 문장 색인 쓰기·합치기           │
- └──────────────────────────────┘ MongdangSearch└────────────────────────────────────────────┘
-        ▲ kfind-core(읽기)                .Index         ▲ (2단계) kfind-doctext: 문서 → 문단·위계
+ mongdang.exe (앱, 사용자 세션)                 mongdang-index.exe (색인 서비스: Windows 서비스 또는 --user)
+ ┌──────────────────────────────┐  파이프      ┌──────────────────────────────────────────────────┐
+ │ 검색 창·트레이·단축키         │ ───────────▶ │ names_query / query / ingest / content_roots·status │
+ │ 통합 검색(파일명·위계·본문)   │  \\.\pipe\   │ kfind-names: MFT·USN·폴더 감시 → names.seg         │
+ │ 본문 색인 직접 읽기(mmap) ◀───┼── 색인 폴더 ─┤ 본문 일꾼: 등록 폴더 감시 → kfind-doctext → 색인   │
+ │ 원문 발췌: 보이는 문서만 다시 │ MongdangSearch│ kfind-core : 문장 색인 쓰기·합치기                 │
+ │ 뽑음(kfind-doctext, 독립 모드)│    .Index     └──────────────────────────────────────────────────┘
+ └──────────────────────────────┘
 ```
 
 - 파일명·폴더명: 색인 서비스가 들고 있고, 앱은 파이프로 묻는다(`names_query`).
@@ -43,12 +44,17 @@
 | 파이프 | `\\.\pipe\MongdangSearch.Index` | `\\.\pipe\HwpAutoDocFit.Index` |
 | 테마 방송 메시지 | `MongdangSearchThemeChanged` | `DocFitThemeChanged` |
 | 내보내기 파일 | `몽땅검색_결과_날짜시각.csv` | `퀵몽땅검색_결과_…` |
+| 실행 파일(MONGSPLIT2) | `mongdang.exe`(앱), `mongdang-index.exe`(색인 서비스) | `ktm.exe`, `kfind.exe` |
+| 기본 전역 단축키(MONGSPLIT2) | `Ctrl+Alt+M`, 실패하면 `Ctrl+Alt+Shift+M` → `Ctrl+Alt+Space` → `Ctrl+Alt+Shift+F12` | `Ctrl+Alt+Space` |
 
 같은 PC 에 원본 앱이 떠 있을 때 예전 이름이면 생기던 간섭(시험으로 확인): `ktm --status` 가 원본 창을 자기 창으로
 읽고(그래서 `--quit`·설치가 원본 창을 끄려 함), 원본의 자동 실행 값을 자기 것으로 읽었다. 지금은 둘 다 없다.
 
-남은 공유 자원: 전역 단축키 기본값 `Ctrl+Alt+Space` 가 원본과 같다. 둘 다 켜면 나중에 뜬 쪽이 단축키 등록 실패를
-알린다(동작은 계속). 기본값 변경은 2단계에서 정한다.
+단축키(MONGSPLIT2): 기본값이 원본과 다르다. 고른 단축키를 다른 앱(원본 포함)이 이미 쥐고 있으면 대안을 차례로 등록하고
+빈 검색 창 상태 줄에 "`Ctrl+Alt+M` 은(는) 다른 앱(원본 퀵몽땅검색 등)이 쓰고 있어 `Ctrl+Alt+Shift+M` 로 엽니다. 설정에서
+바꿀 수 있습니다."처럼 알린다(설정 값은 바꾸지 않는다). 모두 실패하면 트레이로 여는 방법과 설정 안내를 보이고 창을 띄운다
+(`ktm::tray::choose_hotkey`, 시험 `taken_hotkey_falls_back_with_plain_notice`). 단축키 형식은 `Ctrl`·`Alt`·`Shift`·`Win`
+하나 이상 + `A`~`Z`·`0`~`9`·`F1`~`F24`·`Space`.
 
 ## 3. 원본 연동 모드
 
@@ -74,14 +80,24 @@
 
 | 순위 | 형식 | 방법 | 크레이트 후보(라이선스) | 단계 |
 |---|---|---|---|---|
-| 1 | HWPX | zip + OWPML XML(`Contents/section*.xml` 의 `hp:p`/`hp:t`, 표 `hp:tbl`) | `zip`(MIT), `quick-xml`(MIT) | **1단계 최소 구현 완료** |
-| 2 | DOCX | zip + `word/document.xml` 의 `w:p`/`w:t`, 위계는 `w:pStyle`(제목 1~)·`w:outlineLvl` | 같음 | 2단계 |
+| 1 | HWPX | zip + OWPML XML(`Contents/section*.xml` 의 `hp:p`/`hp:t`, 표 `hp:tbl`), 위계는 `header.xml` 개요 수준 | `zip`(MIT), `quick-xml`(MIT) | **2단계 완료** |
+| 2 | DOCX | zip + `word/document.xml` 의 `w:p`/`w:t`, 위계는 `w:pStyle`(Title·제목 N·`styles.xml` 개요 수준)·`w:outlineLvl` | 같음 | **2단계 완료** |
 | 3 | HWP 5.0 | OLE 복합 문서 → `BodyText/Section{N}` 스트림(raw deflate) → 레코드(`HWPTAG_PARA_TEXT`, UTF-16LE·제어 문자) | `cfb`(MIT), `flate2`(MIT/Apache-2.0) + 자체 레코드 해석(한컴 공개 '한글 문서 파일 형식 5.0' 문서 기준) | 3단계 |
 | 4 | PDF | 쪽별 글 추출(ToUnicode CMap), 위계는 글자 크기·굵기로 추정 | `lopdf`(MIT), `pdf-extract`(MIT) | 3단계 |
-| 5 | TXT·MD·CSV | 인코딩 판정(UTF-8·UTF-16 BOM·CP949), MD 는 `#` 제목 → 위계 | 표준 라이브러리 + CP949 표(`encoding_rs` 는 BSD-3-Clause 가 섞여 검토 필요) | 2단계 |
-| 6 | XLSX·PPTX | zip + `sharedStrings`·시트 / `ppt/slides/slide*.xml` 의 `a:t`(제목 자리 → 위계 0·1) | `zip`, `quick-xml`(또는 `calamine` MIT) | 3단계 이후 |
+| 5 | TXT·MD(CSV 는 아직) | 인코딩 판정(UTF-8·UTF-16 BOM·CP949), MD 는 `#` 제목 → 위계 | 표준 라이브러리 + CP949 는 Windows `MultiByteToWideChar(949)`(`windows-sys` MIT/Apache-2.0, `encoding_rs` 를 쓰지 않음) | **2단계 완료** |
+| 6 | XLSX·PPTX | zip + `sharedStrings`·시트(행마다 문단, 위치 `시트 N행`) / `ppt/slides/slide*.xml` 의 `a:t`(제목 자리 → 위계 0·1, 위치 `슬라이드 N`) | `zip`, `quick-xml` | **2단계 완료**(앞당김) |
 
-제외: 배포용(암호화) HWP, 암호 걸린 문서, 이미지 속 글(OCR). 못 읽은 문서는 파일명 색인에만 남고, 이유를 상태에 적는다.
+제외: 배포용(암호화) HWP, 암호 걸린 문서, 이미지 속 글(OCR). 못 읽은 문서는 파일명 색인에만 남고, 이유를 상태에 적는다
+(`content_status.skipped[].reason`: "암호가 걸린 문서라 본문을 읽지 않았습니다", "문서 파일이 깨져 있어 읽지 못했습니다",
+"문서가 너무 커서 본문을 색인하지 않았습니다(…)", "읽는 데 너무 오래 걸려 건너뛰었습니다", "확장자와 내용이 맞지 않는 문서입니다",
+"안전하지 않은 구조의 문서라 읽지 않았습니다". 잠김은 건너뜀이 아니라 다시 시도, 온라인 전용은 개수만 `cloud_only`).
+
+**안전한 읽기(Python `defusedxml` 에 해당, `kfind/doctext/src/xml.rs`·`zipdoc.rs`)**: DTD 가 있으면 거절(외부 개체·개체 폭탄이
+들어올 길이 없음), 정의 안 된 개체는 풀지 않고 버림, 요소 중첩 512 상한. zip 은 중앙 디렉터리를 읽기 전에 끝 레코드(zip64 포함)로
+항목 수(2만) 확인, 항목마다 머리의 크기와 실제 풀린 양(64MB) 모두 자르고 문서 합(일꾼 128MB) 상한, `..`·절대 경로·드라이브
+이름 항목이 있으면 거절(디스크에 풀지 않음). 문서마다 시간 상한 30초, 문단 100만. 암호 OOXML(OLE `D0 CF 11 E0`)·암호 HWPX
+(매니페스트 `encryption-data`)는 '암호'. 시험: `kfind/doctext/tests/malicious.rs`(깨진·잘린 zip, 65MB 압축 폭탄, 항목 수 폭탄,
+거대 XML 글, 깊은 중첩, XXE·개체 폭탄, 경로 탈출 5종, 암호 문서, 시간 상한).
 
 ### 4.2 위계 규칙
 
@@ -106,7 +122,7 @@ kfind 의 위계 코드는 이 값을 **쓰기만** 한다(`Order::Hierarchy`: �
 글 첫머리 규칙보다 앞세운다(DOCX 는 `w:outlineLvl`·제목 스타일). 원본 앱과 규칙이 같은지는 연동 모드로 같은 합성 문서를
 두 방식으로 색인해 `(p, lv)` 를 비교하는 대조 시험으로 맞춘다(2단계 카드).
 
-### 4.3 색인 형식·증분 갱신·즉시 반영·메모리 예산
+### 4.3 색인 형식·증분 갱신·즉시 반영·메모리 예산(설계, 2단계에서 구현 — 실제 구현은 §4.4)
 
 - **색인 형식**: 바꾸지 않는다. kfind-core 조각(fst 조각 사전 + roaring 문장 비트맵, `MANIFEST.kfm`, 메모리 매핑)과
   `doctable.jsonl`(문서 ID ↔ 경로·크기·고친 시각). 앱은 지금처럼 같은 폴더를 직접 읽는다.
@@ -124,7 +140,42 @@ kfind 의 위계 코드는 이 값을 **쓰기만** 한다(`Order::Hierarchy`: �
   64MB 상한. 대기열은 경로만 들고(문서 내용 없음) 상한 10만 건, 넘치면 다음 전체 훑기로 미룬다. 쉴 때는 대기열 기다림
   (이벤트)만 있어 CPU 0%.
 
-### 4.4 1단계 최소 구현(이번 카드)
+### 4.4 2단계 구현: 색인 서비스 본문 일꾼(MONGSPLIT2, `crates/kfind/src/content.rs`)
+
+- **등록 폴더**: 파이프 `content_roots {roots}`(요청한 사용자 색인으로, 사용자 모드는 서비스를 띄운 사용자만, 서비스 모드는
+  그 사용자 프로필 안 폴더만), 시작 인자 `--content-root DIR`(여러 번), 사용자 색인 폴더의 `content_roots.json` 에 저장.
+  사용자 모드 첫 시작에 저장된 폴더가 없으면 파일명 색인과 같은 기본 폴더(바탕 화면·문서·다운로드). `DOCFIT_FORBID_REAL_DATA=1`·
+  `--index-root`·`--pipe-name`·`--no-auto-names` 이면 기본 폴더를 쓰지 않는다. 상태는 `content_status`.
+- **감시**: 파일명 색인과 같은 `kfind_names::watch::Watcher`(`ReadDirectoryChangesW` + 완료 포트)를 등록 폴더에 건다.
+  알림 → 경로마다 마지막 알림 + 250ms 뒤 한 번(연속 저장은 하나로, 시험 `scan_then_live_save_modify_rename_delete` 에서 5번
+  저장 → 1번 읽기). 이름 바꾸기·폴더 이름 바꾸기·지우기는 그 경로와 아래 문서를 빼고 새 경로를 훑는다. 알림 넘침은 그 뿌리를
+  다시 훑기. 감시 불가 뿌리는 30초마다 다시 건다.
+- **무시**: `~`·`.` 로 시작하는 이름(`~$` 포함), `.tmp`·`.temp`·`~` 로 끝나는 이름, 점 폴더·`$RECYCLE.BIN`·`node_modules`·
+  `AppData` 등, 연결 지점(junction·심볼릭 링크) 폴더(클라우드 자리 표시 폴더는 들어감).
+- **잠김**: 공유 위반(32·33) → 0.5·1·2·4·8초 간격으로 다시(30초 넘으면 '건너뜀'). 다음 알림이 오면 다시 읽는다.
+- **온라인 전용**: 속성 `OFFLINE`·`RECALL_ON_OPEN`·`RECALL_ON_DATA_ACCESS` 이면 열지 않는다(개수만). 열 때도
+  `FILE_FLAG_OPEN_NO_RECALL`.
+- **증분 시작**: 시작·등록 때 폴더를 훑어 문서 표의 (크기, 수정 시각)과 다르거나 없는 문서만 최근 것부터 읽고, 사라진 문서는
+  뺀다. 같은 크기·시각으로 '건너뜀' 기록이 있는 문서는 다시 읽지 않는다(`content_skipped.json`).
+- **우선순위·배터리**: 일꾼 스레드는 보통보다 낮게(`THREAD_PRIORITY_BELOW_NORMAL`), 밀린 작업(훑기·묶음 읽기) 동안만
+  `THREAD_MODE_BACKGROUND_BEGIN`(배경 모드는 입출력이 많으면 몇 초씩 밀려 즉시 반영에 쓰지 않는다). 배터리 절약 모드
+  (`SYSTEM_POWER_STATUS.SystemStatusFlag`)이면 밀린 작업을 멈춘다(상태 `paused`, 30초마다 다시 확인). 저장한 파일 하나의
+  즉시 반영은 계속한다. 즉시 반영 알림이 오면 밀린 작업 묶음(최대 400문서·2초)을 끊는다.
+- **커밋**: 묶음마다 한 번. 즉시 반영(16문서 이하)은 합치기를 미루고, 주제표(`topics.bin`) 저장도 미룬다(kfind-core
+  `Writer::set_defer_topics`). 마지막 쓰기 5초 뒤 한 번: 합치기, 주제표 저장, 쓰기 쪽·열어 둔 읽기 쪽 닫기, 힙 정리
+  (`HeapCompact`)·작업 집합 줄이기. 그 뒤에는 감시 대기뿐이라 CPU 0%.
+- **깨진 색인**: 시작·등록·쓰기 실패 때 목록(`MANIFEST.kfm`)·조각·문서 표가 깨졌으면(`Corrupt`, 조각 없음) 문서 표를 지우고
+  `Writer::create` 로 빈 색인을 만든 뒤 등록 폴더를 다시 훑어 채운다(시험: 목록 파일 한 바이트를 망가뜨림 → 19문서 다시 채움).
+- **문서 열쇠**: `fs:` + 소문자 경로(앱 `ingest` 문서와 섞이지 않음). 위계 출처 `rs`, 범위 `tm`, 순위 날짜 = 수정 시각.
+- **읽는 쪽 reload**: 주제표 파일이 그대로면 다시 읽지 않는다(kfind-core `Index::reload`, 3만 문서에서 약 600ms → 수 ms).
+- **화면**: 독립 모드는 원본 문단 표가 없으므로 결과 중 **보이는 문서만** 원본 파일에서 다시 뽑아(`ktm::backend::LocalDocs`,
+  최근 8문서 기억, 온라인 전용은 열지 않음) 일치 문장 발췌와 위치(`문단 N · 위계 L`, XLSX `시트 N행`, PPTX `슬라이드 N`)를
+  보인다. 색인에 원문을 따로 저장하지 않아 디스크·상주 메모리가 늘지 않는다. 시험 `ktm/tests/independent_unified.rs`
+  (시험용 파이프의 색인 서비스 + 통합 보기: 폴더 → 파일명 → 위계 → 본문, 본문 문장·`예산 2행`).
+- **측정**(합성 HWPX, `docs/GOALS.md`): 3만 문서 처음 색인 37.6초, 저장 → 검색 p50 0.40초, 본문 질의 서비스 안 2ms 이하,
+  쉴 때 CPU 0%·작업 집합 1MB.
+
+### 4.4.1 1단계 최소 구현(MONGSPLIT1)
 
 - `kfind/doctext`: `extract_hwpx(_path)` → `Vec<Para{p, lv, t}>`, `level_of`, `sentences`(색인 서비스 `ingest` 와 같은
   `kfind_core::index_sentences` 나누기), `add_to_index`(kfind-core `Writer` 에 문서 하나).
@@ -132,16 +183,39 @@ kfind 의 위계 코드는 이 값을 **쓰기만** 한다(`Order::Hierarchy`: �
   - `kfind/doctext/tests/hwpx.rs`: 제목·장·절·항·□○-* ·본문·표 칸·두 번째 섹션·XML 특수 문자, 문단 번호, 깨진 입력.
   - `ktm/tests/doctext_hwpx.rs`: 뽑은 문단을 kfind-core 색인과 `doctable.jsonl` 로 쓰고, 몽땅검색 화면이 쓰는
     `ktm::backend::Backend` 로 찾아 문서 이름과 위계(1·0·8·4·8)를 확인.
-- 아직 서비스에 연결하지 않았다(폴더 감시 → 추출 → 색인은 2단계).
+- (2단계에서 서비스에 연결했다: §4.4.)
 
 ### 4.5 단계별 계획
 
 | 단계 | 내용 | 완료 기준 |
 |---|---|---|
-| 1(이번) | 독립 빌드·식별자·연동 분리, HWPX 최소 추출, 설계 | 이 문서, 시험 통과 |
-| 2 | 서비스 안 본문 일꾼(대기열·증분·즉시 반영), HWPX 스타일 위계, DOCX, TXT·MD, 원본 규칙 대조 시험 | 합성 문서 저장 → 1초 안 검색, 유휴 CPU 0% |
-| 3 | HWP 5.0(OLE), PDF | 합성 HWP·PDF 대조 표 |
-| 4 | XLSX·PPTX, 위치 정보(쪽·시트·행) | 위치 배지 |
+| 1(완료) | 독립 빌드·식별자·연동 분리, HWPX 최소 추출, 설계 | 이 문서, 시험 통과 |
+| 2(완료, MONGSPLIT2) | 서비스 안 본문 일꾼(감시·증분·즉시 반영·잠김·온라인 전용), HWPX 개요 위계, DOCX, TXT·MD, XLSX·PPTX(위치 포함), 안전한 zip·XML | 저장 → 검색 0.40초(3만), 유휴 CPU 0% — **달성**. 원본 규칙 대조 시험은 남음 |
+| 3 | HWP 5.0(OLE), PDF(§4.6), 원본 규칙 대조, CSV | 합성 HWP·PDF 대조 표 |
+| 4 | 쪽 위치(HWP·PDF), 앱 설정 화면에서 본문 등록 폴더 고르기 | 위치 배지 |
+
+### 4.6 3단계 설계 갱신: HWP 5.0·PDF(MONGSPLIT2 에서 설계만)
+
+공통: 2단계와 같은 `Limits`(크기·시간·문단 수)와 쉬운 이유 글, 같은 `Para{p, lv, t, loc}` 꼴. 복잡한 이진 형식이라 해석기
+결함이 서비스 전체를 멈추지 않도록, **추출을 자식 프로세스로 분리**하는 것을 함께 넣는다: `mongdang-index.exe --extract`
+(표준 입력으로 경로, 표준 출력으로 문단 JSON, 작업 개체 Job Object 로 메모리 256MB·CPU 시간 30초 제한, 낮은 무결성 수준).
+HWPX·OOXML 도 같은 경로를 쓸 수 있게 하되, 첫 단계는 HWP·PDF 만.
+
+- **HWP 5.0**(한컴 공개 '한글 문서 파일 형식 5.0' 기준): `cfb`(MIT)로 OLE 복합 문서를 연다(디렉터리 항목 수·스트림 크기 상한).
+  `FileHeader` 의 속성 비트: 암호(비트 1) → '암호', 배포용(비트 2, 본문이 `ViewText` 에 암호화) → '암호', 압축(비트 0) →
+  `BodyText/Section{N}` 을 `flate2` raw inflate(실제 풀린 양 64MB 상한). 레코드(태그 10비트·수준 10비트·크기 12비트, 확장 크기)를
+  흘려 읽어 `HWPTAG_PARA_HEADER`(문단 모양 ID) → `HWPTAG_PARA_TEXT`(UTF-16LE, 제어 문자: 1~31 중 확장 제어는 8 WCHAR 건너뜀,
+  탭·줄바꿈은 빈칸)로 문단을 만든다. 표(`tbl ` 컨트롤) 안 문단은 8. 위계는 `DocInfo` 의 `HWPTAG_PARA_SHAPE` 머리 종류(개요)와
+  수준을 글 첫머리 규칙보다 앞세운다(HWPX 와 같은 규칙). 레코드 수·중첩·크기가 맞지 않으면 '깨짐'.
+- **PDF**: `lopdf`(MIT)로 연다. 상한: 개체 수 20만, 스트림 하나 풀린 양 64MB(Flate 폭탄), 쪽 2만, 참조 따라가기 깊이 64(순환 끊기).
+  `/Encrypt` 가 있으면 '암호'. 쪽마다 내용 스트림의 `Tj`·`TJ`·`'`·`"` 를 `ToUnicode` CMap 으로 글자로 바꾸고, 같은 줄(기준선 y)끼리
+  묶어 문단을 만든다. 위계는 그 문서 안 글자 크기 순위(가장 큰 크기 → 1, 다음 → 2, 본문 크기 → 8)와 굵게(글꼴 이름 `Bold`)로
+  추정하고, 글 첫머리 규칙이 있으면 그것을 따른다. 위치 `N쪽`(화면 배지는 `compute_location_badge` 가 이미 읽는다).
+  글이 없는 쪽(스캔 이미지)은 '이미지 문서(글 없음)'로 건너뛴다(OCR 은 하지 않음).
+- **라이선스**: `cfb`(MIT), `lopdf`(MIT), 그 의존성(`nom`·`encoding_rs` 등)을 허용 목록과 대조해야 한다. `encoding_rs`
+  (Apache-2.0 OR MIT 이나 데이터 일부 BSD-3-Clause)가 들어오면 판단 필요 → `lopdf` 기능을 줄이거나 직접 CMap 해석.
+- **시험**: 합성 HWP(레코드를 직접 써서 만든 최소 문서)·합성 PDF(손으로 쓴 최소 PDF 바이트)로 문단·위계·위치, 그리고 악성
+  입력(레코드 크기 거짓말, 순환 참조, Flate 폭탄, 개체 수 폭탄)을 2단계와 같은 꼴로 시험한다.
 
 ## 5. 시험 격리
 
